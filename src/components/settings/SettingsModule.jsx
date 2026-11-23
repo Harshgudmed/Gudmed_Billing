@@ -121,7 +121,7 @@ const userSchema = z.object({
 // All toggleable system modules (Dashboard & Settings are always available).
 // `key` must match the keys used by the sidebar's MODULE_BY_PATH map in App.jsx.
 const ALL_MODULES = [
-  { key: 'patients',             label: 'Patients',             description: 'Patient records and registration' },
+  { key: 'patients',             label: 'Patients Records',     description: 'Patient records and registration' },
   { key: 'consultations',        label: 'Consultations',        description: 'Doctor consultations and notes' },
   { key: 'preTriage',            label: 'Pre-Triage',           description: 'Initial screening before registration/triage' },
   { key: 'queue',                label: 'Queue',                description: 'Unified patient queue across service areas' },

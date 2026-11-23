@@ -15,7 +15,7 @@ export const AUTH_ENFORCED = import.meta.env.VITE_AUTH_ENFORCED === 'true'
 // `toggle` is the key in the org's modulesEnabled map (null = always available).
 export const MODULES = {
   dashboard:            { path: '',                      label: 'Dashboard',            toggle: null },
-  patients:             { path: 'patients',              label: 'Patients',             toggle: 'patients' },
+  patients:             { path: 'patients',              label: 'Patients Records',     toggle: 'patients' },
   appointments:         { path: 'appointments',          label: 'Appointments',         toggle: null },
   preTriage:            { path: 'pre-triage',            label: 'Pre-Triage',           toggle: 'preTriage' },
   queue:                { path: 'queue',                 label: 'Queue',                toggle: 'queue' },
