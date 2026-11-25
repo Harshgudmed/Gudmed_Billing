@@ -9,6 +9,7 @@ import { getOrgId } from '../lib/reqContext.js'
 import { canManageMasters, canSeeBills, canSeeVendors, canReceive, requirePurchaseOn } from '../lib/purchaseAccess.js'
 import { PATIENT_DOC_MIME, PATIENT_DOC_EXT, PATIENT_DOC_MAX_BYTES, PATIENT_DOC_TYPES_LABEL, PATIENT_DOC_ROLES, patientDocUploadError } from '../lib/patientDocumentUpload.js'
 import { canManageAssets } from '../lib/assetAccess.js'
+import { doctorPatientFilter, doctorOwnsPatient } from '../utils/scope.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const UPLOAD_ROOT = path.join(__dirname, '..', '..', 'uploads')
@@ -484,6 +485,11 @@ router.post('/patient-documents', authenticate, authorize(...PATIENT_DOC_ROLES),
     // hospital, and the visit must belong to this patient.
     const patient = await db.patient.findFirst({ where: { id: patientId, organizationId: orgId }, select: { id: true } })
     if (!patient) { removeFiles(files); return res.status(404).json({ success: false, error: 'Patient not found' }) }
+    // A doctor uploads only onto their own patients, as everywhere else.
+    if (doctorPatientFilter(req) && !(await doctorOwnsPatient(req.user.userId, patientId))) {
+      removeFiles(files)
+      return res.status(404).json({ success: false, error: 'Patient not found' })
+    }
     if (consultationId) {
       const c = await db.consultation.findFirst({ where: { id: consultationId, organizationId: orgId, patientId }, select: { id: true } })
       if (!c) { removeFiles(files); return res.status(404).json({ success: false, error: 'Consultation not found for this patient' }) }
@@ -518,15 +524,19 @@ router.post('/patient-documents', authenticate, authorize(...PATIENT_DOC_ROLES),
 })
 
 // DELETE /uploads/patient-documents/:id  — remove a document (row + file).
-// Doctor, nurse and admin may delete; only within their own hospital.
+// Doctor, nurse and admin may delete; only within their own hospital, and a
+// doctor only within their own patients.
 router.delete('/patient-documents/:id', authenticate, authorize(...PATIENT_DOC_ROLES), async (req, res, next) => {
   try {
     const orgId = getOrgId(req)
     const doc = await db.patientDocument.findFirst({
       where: { id: req.params.id, organizationId: orgId },
-      select: { id: true, fileUrl: true },
+      select: { id: true, fileUrl: true, patientId: true },
     })
     if (!doc) return res.status(404).json({ success: false, error: 'Document not found' })
+    if (doctorPatientFilter(req) && !(await doctorOwnsPatient(req.user.userId, doc.patientId))) {
+      return res.status(404).json({ success: false, error: 'Document not found' })
+    }
 
     await db.patientDocument.delete({ where: { id: doc.id } })
 

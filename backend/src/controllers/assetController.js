@@ -166,6 +166,19 @@ const DATE_FIELDS = new Set(['purchaseDate', 'warrantyExpiry', 'amcStartDate', '
 // passed through like the rest of EDITABLE_FIELDS.
 const NUMBER_FIELDS = new Set(['purchaseCost', 'amcCost', 'usefulLifeYears', 'residualValue', 'maintenanceIntervalDays'])
 
+// IDOR guard: a vendor/department id sent in the body must belong to the
+// caller's own hospital — otherwise the asset would silently link to (and
+// later disclose the name of) another hospital's vendor or department.
+async function assertSameOrgRefs({ vendorId, amcVendorId, departmentId }, organizationId) {
+  const checks = []
+  if (vendorId) checks.push(['Vendor', db.vendor.findFirst({ where: { id: vendorId, organizationId }, select: { id: true } })])
+  if (amcVendorId) checks.push(['AMC vendor', db.vendor.findFirst({ where: { id: amcVendorId, organizationId }, select: { id: true } })])
+  if (departmentId) checks.push(['Department', db.department.findFirst({ where: { id: departmentId, organizationId }, select: { id: true } })])
+  for (const [label, promise] of checks) {
+    if (!(await promise)) throw bad(`${label} not found`)
+  }
+}
+
 function pickFields(body) {
   const data = {}
   for (const f of EDITABLE_FIELDS) {
@@ -193,6 +206,7 @@ export async function create(req, res, next) {
     // Spread first, then the validated/trimmed fields — otherwise pickFields'
     // untrimmed copies of name/category would silently win over these.
     const data = pickFields(req.body)
+    await assertSameOrgRefs(data, organizationId)
     const asset = await db.$transaction(async (tx) => {
       const assetTag = await nextMasterCode(tx, organizationId, 'ASSET', 'AST')
       return tx.asset.create({
@@ -218,6 +232,7 @@ export async function update(req, res, next) {
     if (data.name === null) delete data.name
     if (data.category === null) delete data.category
     if (data.status === null) delete data.status
+    await assertSameOrgRefs(data, organizationId)
     const asset = await db.asset.update({ where: { id: existing.id }, data })
     res.json({ success: true, data: withComputed(asset) })
   } catch (err) {
@@ -248,6 +263,7 @@ export async function logMaintenance(req, res, next) {
     const organizationId = getOrgId(req)
     const performedAt = req.body.performedAt ? new Date(req.body.performedAt) : new Date()
     if (Number.isNaN(performedAt.getTime())) throw bad('A valid performedAt date is required')
+    await assertSameOrgRefs({ vendorId: req.body.vendorId }, organizationId)
 
     const asset = await db.$transaction(async (tx) => {
       const existing = await tx.asset.findFirst({ where: { id: req.params.id, organizationId } })
