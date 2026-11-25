@@ -73,7 +73,7 @@ export default function AssetManagementModule() {
         <div>
           <h1 className="text-3xl font-bold flex items-center gap-2">
             <Boxes className="h-8 w-8 text-blue-600" />
-            Asset Management
+            Facility Management / IBMS
           </h1>
           <p className="text-gray-500">Equipment, furniture, IT and vehicles — register, warranty/AMC and maintenance</p>
         </div>
