@@ -170,8 +170,13 @@ export async function remove(req, res, next) {
     const ORG_ID = getOrgId(req)
     const { id } = req.query
     if (!id) return res.status(400).json({ success: false, error: 'id is required' })
-    const { count } = await db.deathCertificate.deleteMany({ where: { id, organizationId: ORG_ID } })
-    if (count === 0) return res.status(404).json({ success: false, error: 'Death certificate not found' })
+    // A death certificate is a legal document: once issued (issuedAt set) it is
+    // finalized and must not be deleted, the same rule update() already applies
+    // to editing. Only drafts (issuedAt null) may be removed.
+    const existing = await db.deathCertificate.findFirst({ where: { id, organizationId: ORG_ID }, select: { id: true, issuedAt: true } })
+    if (!existing) return res.status(404).json({ success: false, error: 'Death certificate not found' })
+    if (existing.issuedAt) return res.status(409).json({ success: false, error: 'Issued certificate cannot be deleted' })
+    await db.deathCertificate.delete({ where: { id: existing.id } })
     res.json({ success: true })
   } catch (err) {
     next(err)

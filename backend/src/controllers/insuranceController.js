@@ -28,9 +28,12 @@ function effectiveAmount(claim) {
 // coverageLimit of 0/null is treated as NO coverage (limit 0), consistent with
 // withUsage's `coverageLimit || 0`, so any positive consuming amount is rejected —
 // the safer reading for money safety. Returns an error string or null.
-async function coverageError(caseId, orgId, newStatus, effAmount, excludeClaimId) {
+// `client` lets the caller pass a transaction (tx) so the consumed-total read
+// happens inside the same transaction that locks the case row — otherwise two
+// concurrent claims both read the pre-state and both pass, overrunning the limit.
+async function coverageError(caseId, orgId, newStatus, effAmount, excludeClaimId, client = db) {
   if (!CONSUMING.includes(newStatus)) return null
-  const insCase = await db.insuranceCase.findFirst({
+  const insCase = await client.insuranceCase.findFirst({
     where: { id: caseId, organizationId: orgId },
     select: {
       coverageLimit: true,
@@ -225,27 +228,37 @@ async function createClaim(req, res, ORG_ID) {
   if (!CLAIM_STATUSES.includes(st))
     return res.status(400).json({ success: false, error: `status must be one of: ${CLAIM_STATUSES.join(', ')}` })
 
-  // Money-safety: a new approved/settled claim must not overrun the case coverage.
-  const covErr = await coverageError(caseId, ORG_ID, st, approvedVal ?? claimVal ?? 0, null)
-  if (covErr) return res.status(400).json({ success: false, error: covErr })
-
-  const claim = await db.$transaction(async (tx) => {
-    return tx.insuranceClaim.create({
-      data: {
-        organizationId: ORG_ID,
-        caseId,
-        claimNumber: await nextSeriesNumber(tx, ORG_ID, 'INS_CLAIM', 'CLM'),
-      claimAmount: claimVal,
-      approvedAmount: approvedVal,
-      status: st,
-      diagnosis: diagnosis || null,
-      remarks: remarks || null,
-      submittedAt: ['submitted', 'approved', 'rejected', 'settled'].includes(st) ? new Date() : null,
-      settledAt: st === 'settled' ? new Date() : null,
-        createdById: req.user?.userId || null,
-      },
+  // Money-safety: a new approved/settled claim must not overrun the case
+  // coverage. The check is done INSIDE the transaction after locking the case
+  // row, so two concurrent claims serialise — the second reads the first's
+  // now-committed amount and is correctly rejected, instead of both passing a
+  // stale pre-transaction read and overrunning the limit.
+  let claim
+  try {
+    claim = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "InsuranceCase" WHERE id = ${caseId} AND "organizationId" = ${ORG_ID} FOR UPDATE`
+      const covErr = await coverageError(caseId, ORG_ID, st, approvedVal ?? claimVal ?? 0, null, tx)
+      if (covErr) { const e = new Error(covErr); e.coverage = true; throw e }
+      return tx.insuranceClaim.create({
+        data: {
+          organizationId: ORG_ID,
+          caseId,
+          claimNumber: await nextSeriesNumber(tx, ORG_ID, 'INS_CLAIM', 'CLM'),
+          claimAmount: claimVal,
+          approvedAmount: approvedVal,
+          status: st,
+          diagnosis: diagnosis || null,
+          remarks: remarks || null,
+          submittedAt: ['submitted', 'approved', 'rejected', 'settled'].includes(st) ? new Date() : null,
+          settledAt: st === 'settled' ? new Date() : null,
+          createdById: req.user?.userId || null,
+        },
+      })
     })
-  })
+  } catch (e) {
+    if (e.coverage) return res.status(400).json({ success: false, error: e.message })
+    throw e
+  }
   res.json({ success: true, data: claim })
 }
 
@@ -292,10 +305,21 @@ async function updateClaim(req, res, ORG_ID) {
   const resultClaimAmount = data.claimAmount ?? existing.claimAmount
   const resultApprovedAmount = 'approvedAmount' in data ? data.approvedAmount : existing.approvedAmount
   const effAmount = resultApprovedAmount ?? resultClaimAmount ?? 0
-  const covErr = await coverageError(existing.caseId, ORG_ID, resultStatus, effAmount, existing.id)
-  if (covErr) return res.status(400).json({ success: false, error: covErr })
-
-  const claim = await db.insuranceClaim.update({ where: { id }, data })
+  // Same money-safety race as createClaim: check coverage inside a transaction
+  // that locks the case row, so a concurrent create/edit on the same case can't
+  // slip past a stale read.
+  let claim
+  try {
+    claim = await db.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "InsuranceCase" WHERE id = ${existing.caseId} AND "organizationId" = ${ORG_ID} FOR UPDATE`
+      const covErr = await coverageError(existing.caseId, ORG_ID, resultStatus, effAmount, existing.id, tx)
+      if (covErr) { const e = new Error(covErr); e.coverage = true; throw e }
+      return tx.insuranceClaim.update({ where: { id }, data })
+    })
+  } catch (e) {
+    if (e.coverage) return res.status(400).json({ success: false, error: e.message })
+    throw e
+  }
   res.json({ success: true, data: claim })
 }
 

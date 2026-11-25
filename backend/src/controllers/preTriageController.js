@@ -131,7 +131,11 @@ export async function create(req, res, next) {
 }
 
 // PATCH /api/pre-triage/:id
-const PROTECTED_FIELDS = new Set(['id', 'organizationId', 'screeningNumber', 'screenedAt', 'screenedById'])
+// patientId is protected: a screening's patient is fixed at creation (org-checked
+// there). Letting update() set it from the raw body let one hospital re-point a
+// screening at another hospital's patient, leaking that patient's PHI on every
+// later read.
+const PROTECTED_FIELDS = new Set(['id', 'organizationId', 'screeningNumber', 'screenedAt', 'screenedById', 'patientId'])
 
 export async function update(req, res, next) {
   try {

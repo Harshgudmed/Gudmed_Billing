@@ -403,8 +403,17 @@ export async function create(req, res, next) {
         assertOwned('patient', patientId, ORG_ID, 'Patient'),
         assertOwned('user', primarySurgeonId, ORG_ID, 'Surgeon'),
         anaesthetistId ? assertOwned('user', anaesthetistId, ORG_ID, 'Anaesthetist') : null,
-        admissionId ? assertOwned('admission', admissionId, ORG_ID, 'Admission') : null,
       ])
+
+      // The admission must belong to THIS patient, not just this hospital —
+      // otherwise a booking could link one patient to another's admission, and
+      // vitals/notes/charges keyed off admissionId would attach to the wrong
+      // patient's record.
+      if (admissionId) {
+        const adm = await db.admission.findFirst({ where: { id: admissionId, organizationId: ORG_ID }, select: { patientId: true } })
+        if (!adm) throw notFound('Admission not found')
+        if (adm.patientId !== patientId) throw bad('That admission belongs to a different patient')
+      }
 
       // Fall back to the catalogue's typical duration so the caller may send
       // only a start time.

@@ -33,9 +33,12 @@ function requireManager(req) {
 
 // Read-time flags — never stored, so they can never drift from the dates they
 // come from (the same reason rate-contract "expired" is a query, not a column).
-function withComputed(asset, now = new Date()) {
+// `canSeeMoney` false strips procurement cost from the response: a nurse or
+// receptionist can read the register but not purchase/AMC spend or book value,
+// the same way the store keeper is kept from vendor prices (hideMoney).
+function withComputed(asset, now = new Date(), canSeeMoney = true) {
   const soon = new Date(now.getTime() + DUE_SOON_DAYS * 24 * 60 * 60 * 1000)
-  return {
+  const out = {
     ...asset,
     maintenanceOverdue: !!(asset.nextMaintenanceDue && asset.nextMaintenanceDue < now),
     maintenanceDueSoon: !!(asset.nextMaintenanceDue && asset.nextMaintenanceDue >= now && asset.nextMaintenanceDue <= soon),
@@ -43,6 +46,14 @@ function withComputed(asset, now = new Date()) {
     amcExpired: !!(asset.amcExpiry && asset.amcExpiry < now),
     ...depreciationFor(asset, now),
   }
+  if (!canSeeMoney) {
+    delete out.purchaseCost
+    delete out.amcCost
+    delete out.bookValue
+    delete out.accumulatedDepreciation
+    if (Array.isArray(out.maintenanceLogs)) out.maintenanceLogs = out.maintenanceLogs.map(({ cost, ...m }) => m)
+  }
+  return out
 }
 
 // Fires one bell notification per asset the first time it's found due within
@@ -127,7 +138,8 @@ export async function list(req, res, next) {
         return summary
       },
     })
-    body.data = body.data.map((a) => withComputed(a))
+    const canSeeMoney = canManageAssets(req)
+    body.data = body.data.map((a) => withComputed(a, new Date(), canSeeMoney))
     res.json(body)
   } catch (err) {
     next(err)
@@ -144,10 +156,11 @@ export async function getOne(req, res, next) {
         vendor: { select: { id: true, name: true } },
         amcVendor: { select: { id: true, name: true } },
         maintenanceLogs: { orderBy: { performedAt: 'desc' }, include: { vendor: { select: { id: true, name: true } }, documents: true } },
+        documents: { orderBy: { uploadedAt: 'desc' } },
       },
     })
     if (!asset) throw notFound('Asset not found')
-    res.json({ success: true, data: withComputed(asset) })
+    res.json({ success: true, data: withComputed(asset, new Date(), canManageAssets(req)) })
   } catch (err) {
     next(err)
   }

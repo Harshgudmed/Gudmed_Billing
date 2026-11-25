@@ -182,6 +182,7 @@ model Organization {
   assets                    Asset[]
   assetMaintenanceLogs      AssetMaintenanceLog[]
   assetMaintenanceDocuments AssetMaintenanceDocument[]
+  assetDocuments            AssetDocument[]
 }
 
 /// User (Staff)
@@ -378,6 +379,7 @@ model Asset {
   vendor          Vendor?               @relation("AssetVendor", fields: [vendorId], references: [id], onDelete: SetNull)
   amcVendor       Vendor?               @relation("AssetAmcVendor", fields: [amcVendorId], references: [id], onDelete: SetNull)
   maintenanceLogs AssetMaintenanceLog[]
+  documents       AssetDocument[]
 
   @@unique([organizationId, assetTag])
   @@index([organizationId])
@@ -430,6 +432,29 @@ model AssetMaintenanceDocument {
 
   @@index([organizationId])
   @@index([maintenanceLogId])
+}
+
+/// A document attached to an Asset itself (not to a maintenance visit) —
+/// compliance/inspection certificate, warranty paper, purchase invoice, etc.
+/// docType is a free-text category so a hospital files its own kinds without a
+/// managed list. Same upload/serve mechanics as AssetMaintenanceDocument.
+model AssetDocument {
+  id             String @id @default(cuid())
+  organizationId String
+  assetId        String
+
+  docType      String? // compliance | warranty | inspection | invoice | other
+  label        String?
+  fileName     String
+  fileUrl      String
+  uploadedById String?
+  uploadedAt   DateTime @default(now())
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  asset        Asset        @relation(fields: [assetId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId])
+  @@index([assetId])
 }
 
 /// Patient
