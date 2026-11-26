@@ -243,6 +243,7 @@ model User {
   auditLogs                AuditLog[]        @relation("AuditLogsByUser")
   notifications            Notification[]    @relation("UserNotifications")
   checkedInAppointments    Appointment[]     @relation("CheckedInBy")
+  googleCalendar           GoogleCalendarConnection?
 
   // User Management Relations
   invitedBy       User?            @relation("UserInvitations", fields: [invitedById], references: [id])
@@ -689,6 +690,20 @@ model Appointment {
   // Reminders
   reminderSent   Boolean   @default(false)
   reminderSentAt DateTime?
+
+  // Online consultation (Google Meet). consultationMode 'online' asks for a Meet
+  // event on the doctor's own Google Calendar — see lib/googleMeet.js, which
+  // reconciles the event with the appointment after every change.
+  consultationMode   String?    @default("in_person") // in_person, online
+  patientEmail       String? // where the Meet link is e-mailed (defaults from Patient.email)
+  meetLink           String?
+  googleEventId      String?
+  meetHostId         String? // the doctor whose calendar holds googleEventId
+  meetEventStart     DateTime? // the start the event was last written with
+  meetSyncStatus     String? // pending, created, failed
+  meetSyncError      String?
+  meetNotifiedAt     DateTime?
+  meetReminderSentAt DateTime?
 
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
@@ -4974,5 +4989,22 @@ model RfqQuote {
   rfqLine      RfqLine      @relation(fields: [rfqLineId], references: [id], onDelete: Cascade)
 
   @@unique([rfqVendorId, rfqLineId])
+  @@index([organizationId])
+}
+
+// One doctor's own Google account, connected from their profile so that online
+// appointments with them get a Google Meet on their calendar.
+model GoogleCalendarConnection {
+  id              String   @id @default(cuid())
+  organizationId  String
+  userId          String   @unique
+  googleEmail     String
+  refreshTokenEnc String // sealed with lib/mailer.js sealSecret
+  status          String   @default("active") // active, revoked
+  connectedAt     DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
   @@index([organizationId])
 }

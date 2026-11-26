@@ -15,6 +15,7 @@ import { useDoctorTimetable } from "@/components/common/hooks/useDoctorTimetable
 import { useSlotCheck } from "@/components/common/hooks/useSlotCheck";
 import { FieldError } from "@/components/common/PatientDetailsFields";
 import { formatTime12h, formatMoney } from "@/lib/format";
+import { ConsultationModeField, useMeetDoctors } from "./OnlineConsultation";
 
 export default function AppointmentFormDialog({
   open,
@@ -39,7 +40,11 @@ export default function AppointmentFormDialog({
   // Billing opens it from the Consultation category instead, and rendering the
   // button there put a stray "New Appointment" on the New Invoice tab.
   showTrigger = true,
+  // The In-person / Online choice. Appointments turns it on; Billing's counter
+  // booking keeps the plain in-person form.
+  showConsultationMode = false,
 }) {
+  const meetDoctors = useMeetDoctors(showConsultationMode && open);
   // Bookable times come from the DOCTOR'S timetable (Doctor Accountability), not a
   // fixed list — the same source RegisterPatientForm books against. The old static
   // TIME_SLOTS both offered hours a doctor may not sit, and omitted ones they do
@@ -171,6 +176,16 @@ export default function AppointmentFormDialog({
                 )}
               />
             </div>
+
+            {/* CONSULTATION MODE — In-person or Online (Google Meet) */}
+            {showConsultationMode && (
+              <ConsultationModeField
+                form={form}
+                doctorId={doctorId}
+                meetDoctors={meetDoctors}
+                patientEmailDefault={(isEdit ? editingAppointment?.patient?.email : selectedPatient?.email) || ""}
+              />
+            )}
 
             {/* CHARGE AMOUNT (Only for New) */}
             {!isEdit && (

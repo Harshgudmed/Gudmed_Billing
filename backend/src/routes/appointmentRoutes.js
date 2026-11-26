@@ -1,5 +1,5 @@
 import { Router } from 'express'
-import { getAll, getOne, getCalendarCounts, getStats, checkSlot, create, update, remove, reschedule, bulkUpdateStatus } from '../controllers/appointmentController.js'
+import { getAll, getOne, getCalendarCounts, getStats, checkSlot, create, update, remove, reschedule, bulkUpdateStatus, retryMeet, resendMeetLink } from '../controllers/appointmentController.js'
 import { validate } from '../middleware/validate.js'
 import { createAppointmentSchema, updateAppointmentSchema, bulkUpdateStatusSchema } from '../validations/appointment.validation.js'
 
@@ -12,6 +12,8 @@ router.get('/check-slot', checkSlot)   // before '/:id' too — "check-slot" is 
 router.get('/:id', getOne)
 router.post('/', validate(createAppointmentSchema), create)
 router.post('/:id/reschedule', reschedule)
+router.post('/:id/meet/retry', retryMeet)       // online consultation: make the Google Meet again after a failure
+router.post('/:id/meet/resend', resendMeetLink) // online consultation: send the link to patient and doctor again
 router.patch('/bulk/status', validate(bulkUpdateStatusSchema), bulkUpdateStatus)   // before '/:id' so "bulk" isn't an id
 router.patch('/:id', validate(updateAppointmentSchema), update)
 router.delete('/:id', remove)

@@ -13,6 +13,7 @@ import { ScrollArea } from "@/components/ui/scroll-area";
 import { Clock, CheckCircle, Bell, BellOff } from "lucide-react";
 import { getPatientFullName } from "./appointmentHelpers";
 import { StatusBadge, TypeBadge } from "./AppointmentBadges";
+import { OnlineBadge, MeetActions, canStartOnline } from "./OnlineConsultation";
 import { formatTime12h } from "@/lib/format";
 
 export default function TodayView({
@@ -26,6 +27,7 @@ export default function TodayView({
   onStartConsultation,
   onComplete,
   onSendReminder,
+  onMeetChanged,
 }) {
   return (
     <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
@@ -92,6 +94,12 @@ export default function TodayView({
                       <div className="text-right">
                         <StatusBadge status={appointment.status} />
                         <div className="mt-2 flex flex-col gap-1">
+                          {/* Online: no check-in at a desk — the doctor starts the Meet from 10 minutes before. */}
+                          {canStartOnline(appointment) && (
+                            <Button size="sm" onClick={() => onStartConsultation(appointment)}>
+                              Start Consultation
+                            </Button>
+                          )}
                           {appointment.status === "scheduled" && (
                             <>
                               <Button size="sm" onClick={() => onConfirm(appointment)}>
@@ -111,7 +119,7 @@ export default function TodayView({
                               Check In
                             </Button>
                           )}
-                          {appointment.status === "checked_in" && (
+                          {appointment.status === "checked_in" && !canStartOnline(appointment) && (
                             <Button
                               size="sm"
                               onClick={() => onStartConsultation(appointment)}
@@ -127,8 +135,10 @@ export default function TodayView({
                         </div>
                       </div>
                     </div>
-                    <div className="mt-3 flex gap-2 flex-wrap">
+                    <div className="mt-3 flex gap-2 flex-wrap items-center">
                       <TypeBadge type={appointment.appointmentType} />
+                      <OnlineBadge appointment={appointment} />
+                      <MeetActions appointment={appointment} onChanged={onMeetChanged} compact />
                       {appointment.reminderSent ? (
                         <Badge
                           variant="outline"

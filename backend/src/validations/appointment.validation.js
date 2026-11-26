@@ -36,6 +36,8 @@ export const createAppointmentSchema = z.object({
   notes: z.string().optional(),
   departmentId: z.string().optional(),
   priority: z.string().optional(),
+  consultationMode: z.enum(['in_person', 'online']).optional(),
+  patientEmail: z.string().trim().email('Enter a valid e-mail address').optional().or(z.literal('')),
 })
 
 // PATCH /:id — every field is optional since only some fields are sent per edit.
@@ -53,6 +55,8 @@ export const updateAppointmentSchema = z.object({
   // in a three-way disagreement. Fee changes must go through a re-price flow, not
   // a raw appointment edit.
   reminderSent: z.boolean().optional(),
+  consultationMode: z.enum(['in_person', 'online']).optional(),
+  patientEmail: z.string().trim().email('Enter a valid e-mail address').optional().or(z.literal('')),
   status: z.enum([
     'scheduled',
     'confirmed',

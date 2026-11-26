@@ -39,6 +39,7 @@ import TodayView from "./TodayView";
 import AppointmentsListView from "./AppointmentsListView";
 import StatisticsCards from "./StatisticsCards";
 import AppointmentPatientDialog from "./AppointmentPatientDialog";
+import GoogleCalendarCard from "./GoogleCalendarCard";
 import { usePatientRecords } from "@/components/patients/hooks/usePatientRecords";
 import { formatTime12h } from "@/lib/format";
 
@@ -229,6 +230,8 @@ export default function AppointmentsModule() {
       priority: "normal",
       consultationFee: "",
       notes: "",
+      consultationMode: "in_person",
+      patientEmail: "",
     },
   });
 
@@ -250,6 +253,8 @@ export default function AppointmentsModule() {
       status: "scheduled",
       chiefComplaint: "",
       notes: "",
+      consultationMode: "in_person",
+      patientEmail: "",
     },
   });
 
@@ -721,8 +726,14 @@ export default function AppointmentsModule() {
     [changeStatus]
   );
 
+  // An online visit opens its Google Meet in the same click. The tab is opened
+  // before the request so the browser treats it as the click's own pop-up.
   const handleStartConsultation = useCallback(
-    (appointment) => changeStatus(appointment, "in_progress", "Consultation started"),
+    (appointment) => {
+      const online = appointment.consultationMode === "online" && appointment.meetLink;
+      if (online) window.open(appointment.meetLink, "_blank", "noopener");
+      return changeStatus(appointment, "in_progress", online ? "Online consultation started" : "Consultation started");
+    },
     [changeStatus]
   );
 
@@ -798,6 +809,8 @@ export default function AppointmentsModule() {
       status: appointment.status,
       chiefComplaint: appointment.chiefComplaint || "",
       notes: appointment.notes || "",
+      consultationMode: appointment.consultationMode || "in_person",
+      patientEmail: appointment.patientEmail || "",
     });
     openDialog("edit", { editing: appointment });
   };
@@ -815,6 +828,8 @@ export default function AppointmentsModule() {
         chiefComplaint: data.chiefComplaint,
         notes: data.notes,
         status: data.status,
+        consultationMode: data.consultationMode,
+        patientEmail: data.consultationMode === "online" ? (data.patientEmail || "") : "",
       });
       closeDialog();
       toast.success("Appointment updated successfully");
@@ -914,11 +929,26 @@ export default function AppointmentsModule() {
         notes: data.notes,
         priority: data.priority,
         // Fee is decided by the doctor on the backend — not sent from the form
+        consultationMode: data.consultationMode,
+        ...(data.consultationMode === "online" && data.patientEmail ? { patientEmail: data.patientEmail } : {}),
       });
       closeDialog();
       form.reset();
       const patientName = getPatientFullName(patient || null);
-      if (result?.draftInvoiceNumber) {
+      if (result?.consultationMode === "online") {
+        // The booking stands either way; the Meet's own outcome is said separately.
+        if (result.meetSyncStatus === "created") {
+          toast.success(`Online consultation booked for ${patientName}`, {
+            description: "Google Meet link created and sent to the patient and the doctor",
+            duration: 6000,
+          });
+        } else {
+          toast.warning(`Appointment booked for ${patientName}, but the Meet link wasn't created`, {
+            description: `${result.meetSyncError || "Google Calendar didn't answer"}. Use "Retry Meet link" on the appointment.`,
+            duration: 10000,
+          });
+        }
+      } else if (result?.draftInvoiceNumber) {
         toast.success(`Appointment booked for ${patientName}`, {
           description: `Draft invoice ${result.draftInvoiceNumber} created — go to Billing to review`,
           duration: 6000,
@@ -995,9 +1025,12 @@ export default function AppointmentsModule() {
             feeCalculationLoading={loadingState.feeCalculation}
             isSubmitting={loadingState.submitting}
             onCancel={closeDialog}
+            showConsultationMode
           />
         </div>
       </div>
+
+      <GoogleCalendarCard />
 
       <StatisticsCards
         stats={stats}
@@ -1082,6 +1115,7 @@ export default function AppointmentsModule() {
             onReschedule={(appointment) => openDialog("reschedule", { appointment })}
             onCancelAppointment={(appointment) => openDialog("cancel", { appointment })}
             onPrint={handlePrintAppointmentCard}
+            onMeetChanged={handleRefresh}
           />
         </TabsContent>
 
@@ -1097,6 +1131,7 @@ export default function AppointmentsModule() {
             onStartConsultation={handleStartConsultation}
             onComplete={handleComplete}
             onSendReminder={handleSendReminder}
+            onMeetChanged={handleRefresh}
           />
         </TabsContent>
 
@@ -1125,6 +1160,7 @@ export default function AppointmentsModule() {
         doctors={doctors}
         isSubmitting={loadingState.editSubmitting}
         onCancel={closeDialog}
+        showConsultationMode
       />
 
       <CancelAppointmentDialog

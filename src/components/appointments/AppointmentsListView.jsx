@@ -53,6 +53,7 @@ import {
   APPOINTMENTS_LIST_PER_PAGE,
 } from "./appointmentConstants";
 import { StatusBadge, TypeBadge } from "./AppointmentBadges";
+import { ModeBadge, MeetActions } from "./OnlineConsultation";
 
 export default function AppointmentsListView({
   searchQuery,
@@ -86,6 +87,7 @@ export default function AppointmentsListView({
   onNoShow,
   onSendReminder,
   onReschedule,
+  onMeetChanged,
   onCancelAppointment,
   onPrint,
 }) {
@@ -197,6 +199,7 @@ export default function AppointmentsListView({
                     <TableHead>Doctor</TableHead>
                     <TableHead>Chief Complaint</TableHead>
                     <TableHead>Type</TableHead>
+                    <TableHead>Mode</TableHead>
                     <TableHead>Status</TableHead>
                     <TableHead className="text-right">Actions</TableHead>
                   </TableRow>
@@ -265,6 +268,12 @@ export default function AppointmentsListView({
                           <TypeBadge type={appointment.appointmentType} />
                         </TableCell>
                         <TableCell>
+                          <div className="flex flex-col items-start gap-1">
+                            <ModeBadge appointment={appointment} />
+                            <MeetActions appointment={appointment} onChanged={onMeetChanged} compact />
+                          </div>
+                        </TableCell>
+                        <TableCell>
                           <StatusBadge status={appointment.status} />
                         </TableCell>
                         <TableCell className="text-right">
@@ -314,7 +323,7 @@ export default function AppointmentsListView({
                                   onClick={() => onStartConsultation(appointment)}
                                 >
                                   <Play className="mr-2 h-4 w-4" />
-                                  Start Consultation
+                                  {appointment.consultationMode === "online" && appointment.meetLink ? "Start Online Consultation" : "Start Consultation"}
                                 </DropdownMenuItem>
                               )}
                               {appointment.status === "in_progress" && (

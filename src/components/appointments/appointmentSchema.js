@@ -13,6 +13,8 @@ export const appointmentSchema = z.object({
   priority: z.enum(["normal", "urgent"]),
   consultationFee: z.coerce.number().nonnegative().optional(),
   notes: z.string().optional(),
+  consultationMode: z.enum(["in_person", "online"]).default("in_person"),
+  patientEmail: z.string().trim().email("Enter a valid e-mail address").optional().or(z.literal("")),
 });
 
 export const editAppointmentSchema = z.object({
@@ -33,4 +35,6 @@ export const editAppointmentSchema = z.object({
   ]),
   // chiefComplaint: z.string().min(5, "Chief complaint is required"),
   notes: z.string().optional(),
+  consultationMode: z.enum(["in_person", "online"]).default("in_person"),
+  patientEmail: z.string().trim().email("Enter a valid e-mail address").optional().or(z.literal("")),
 });

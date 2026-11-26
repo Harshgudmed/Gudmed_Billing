@@ -4,6 +4,8 @@ import authRoutes from './authRoutes.js'
 import patientPortalRoutes from './patientPortalRoutes.js'
 import dashboardRoutes from './dashboardRoutes.js'
 import appointmentRoutes from './appointmentRoutes.js'
+import googleCalendarRoutes from './googleCalendarRoutes.js'
+import { oauthCallback as googleOAuthCallback } from '../controllers/googleCalendarController.js'
 import patientRoutes from './patientRoutes.js'
 import consultationRoutes from './consultationRoutes.js'
 import clinicalKbRoutes from './clinicalKbRoutes.js'
@@ -122,6 +124,12 @@ router.post('/payments/webhook', handleWebhook)
 // refuses everything until DOCTOR_PORTAL_PARTNER_SECRET is set.
 router.use('/partner', partnerRoutes)
 
+// Google sends a doctor back here after they allow calendar access (online
+// consultations). No session comes with Google's redirect, so it sits above
+// `authenticate`; the signed `state` it carries says whose account it is.
+router.get('/google-calendar/oauth/callback', googleOAuthCallback)
+router.get('/google/oauth/callback', googleOAuthCallback) // the path GOOGLE_REDIRECT_URI was registered with
+
 // Apply authenticate middleware to all routes below
 router.use(authenticate)
 
@@ -147,6 +155,7 @@ router.use('/patient-portal',        requirePatient, patientPortalRoutes)
 
 router.use('/dashboard',             authorize(), dashboardRoutes)
 // The billing counter books appointments from Billing (and checks free slots).
+router.use('/google-calendar',       authorize(), googleCalendarRoutes)   // a doctor's own Google account; /doctors is read by the booking form
 router.use('/appointments',          authorize(), requireModule('appointments', { write: ['billing'] }), appointmentRoutes)
 router.use('/patients',              authorize(), patientRoutes)
 router.use('/consultations',         authorize(), requireModule('opd'), consultationRoutes)

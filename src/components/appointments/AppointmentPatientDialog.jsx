@@ -6,7 +6,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
-import { Loader2, Users, CalendarDays, Clock, XCircle, IndianRupee, Paperclip } from "lucide-react";
+import { Loader2, Users, CalendarDays, Clock, XCircle, IndianRupee, Paperclip, Video, Copy } from "lucide-react";
+import { toast } from "sonner";
+import { ModeBadge } from "./OnlineConsultation";
 import PatientDocumentsPanel from "@/components/common/PatientDocumentsPanel";
 import { getFullName, calcAge as calculateAge, initials } from "@/lib/patient";
 
@@ -53,12 +55,35 @@ export default function AppointmentPatientDialog({
           <Badge className="bg-gray-100 text-gray-600 border-0 capitalize">
             {a.appointmentType?.replace(/_/g, " ")}
           </Badge>
+          <ModeBadge appointment={a} />
         </div>
         <p className="text-xs text-gray-500 mt-1">
           {a.doctor?.fullName ? drName(a.doctor.fullName) : "Doctor —"}
           {a.department?.name ? ` · ${a.department.name}` : ""}
           {a.consultationFee != null ? ` · Fee ${fmtMoney(a.consultationFee)}` : ""}
         </p>
+        {a.consultationMode === "online" && (
+          a.meetLink ? (
+            <div className="mt-1.5 flex items-center gap-2 text-xs">
+              <Video className="h-3.5 w-3.5 shrink-0 text-blue-600" />
+              <a href={a.meetLink} target="_blank" rel="noopener noreferrer" className="truncate text-blue-700 underline">
+                {a.meetLink}
+              </a>
+              <button
+                type="button"
+                title="Copy Meet link"
+                className="text-gray-500 hover:text-gray-800"
+                onClick={() => navigator.clipboard?.writeText(a.meetLink).then(() => toast.success("Meet link copied"), () => toast.error("Couldn't copy the link"))}
+              >
+                <Copy className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <p className="mt-1.5 text-xs text-red-600">
+              Meet link not created{a.meetSyncError ? ` — ${a.meetSyncError}` : ""}
+            </p>
+          )
+        )}
       </div>
       {cancellable && (
         <Button

@@ -14,6 +14,7 @@ import { router as uploadRoutes } from './src/routes/uploadRoutes.js'
 import { assertSecurityConfig } from './src/config/security.js'
 import { startAllListeners } from './src/integration/hl7Listener.js'
 import { initRealtime } from './src/lib/realtime.js'
+import { startMeetReminders } from './src/lib/googleMeet.js'
 
 // Fail-closed: refuse to boot an exploitable server in production (C7).
 assertSecurityConfig()
@@ -116,6 +117,11 @@ const httpServer = createServer(app)
 initRealtime(httpServer)
 httpServer.listen(PORT, () => {
   console.log(`[${process.env.NODE_ENV}] Backend running on http://localhost:${PORT}`)
+
+  // Online consultations: re-send the Google Meet link 15 minutes before each
+  // one. Runs in this process (Render keeps it alive); a second instance cannot
+  // double-send — each reminder is claimed in the database before it goes out.
+  startMeetReminders()
 
   // HL7 lab-analyzer listeners — opt-in via ENABLE_HL7_LISTENERS=true so this
   // only runs on a host that actually has analyzers on the LAN (not on

@@ -12,6 +12,7 @@ import { scopedDoctorId } from '../utils/scope.js'
 import { computeConsultationFee } from '../services/appointmentFees.js'
 import { upsertQueueForAppointment, keepVisitInStep } from '../lib/queueSync.js'
 import { emitDisplayRefresh } from '../lib/realtime.js'
+import { syncMeet, resendMeet, connectedDoctorIds } from '../lib/googleMeet.js'
 import { PATIENT_NAME_SELECT, patientFullName } from '../lib/patientName.js'
 
 // Appointment status state-machine. `status` is a free string column, so before
@@ -594,6 +595,23 @@ export async function create(req, res, next) {
       ))
     }
 
+    // An online consultation needs the doctor's own Google Calendar to put the
+    // Meet on. Refused here, before anything is written, so reception can pick
+    // in-person or another doctor instead of booking a visit with no link.
+    const online = validatedData.consultationMode === 'online'
+    if (online) {
+      if (!validatedData.doctorId) {
+        return res.status(400).json(refusal('Choose a doctor', 'An online consultation needs a doctor — choose one first.', 'ONLINE_NEEDS_DOCTOR'))
+      }
+      if (!(await connectedDoctorIds(organizationId)).includes(validatedData.doctorId)) {
+        return res.status(400).json(refusal(
+          'Google Calendar not connected',
+          "This doctor hasn't connected their Google Calendar, so an online consultation can't be booked with them yet. Book in-person, or ask the doctor to connect Google Calendar from their profile.",
+          'DOCTOR_GOOGLE_NOT_CONNECTED',
+        ))
+      }
+    }
+
     // departmentId is optional, but if supplied it must be a real department in
     // THIS org — otherwise any string (even a patient id) was stored as-is.
     // Mirrors roomController.createRoom's department check.
@@ -649,6 +667,8 @@ export async function create(req, res, next) {
           consultationFee: effectiveFee,
           status: 'scheduled',
           reminderSent: false,
+          consultationMode: online ? 'online' : 'in_person',
+          patientEmail: online ? (validatedData.patientEmail || null) : null,
         },
         include: {
           patient: { select: { ...PATIENT_NAME_SELECT, phonePrimary: true } },
@@ -763,11 +783,21 @@ export async function create(req, res, next) {
       throw err
     }
 
+    // The Meet is made now, while reception waits (about a second), so the
+    // answer already carries the link. A Google failure leaves the booking in
+    // place, marked failed, with a Retry on screen.
+    if (online) {
+      const meet = await syncMeet(appointment.id)
+      if (meet) Object.assign(appointment, meet)
+    }
+
     const messageLines = [
       `Appointment scheduled`,
       consultationFee === 0 ? ` — Free follow-up (no charge)` : '',
       draftInvoiceNumber ? ` — Draft invoice ${draftInvoiceNumber} created` : '',
       commission ? ` — Commission ₹${commission.commissionAmount.toFixed(2)} auto-generated` : '',
+      online && appointment.meetSyncStatus === 'created' ? ' — Google Meet link created and sent' : '',
+      online && appointment.meetSyncStatus === 'failed' ? ` — Meet link not created: ${appointment.meetSyncError}` : '',
     ].filter(Boolean).join('')
 
     res.status(201).json({
@@ -796,6 +826,7 @@ export async function update(req, res, next) {
       select: {
         id: true, status: true, doctorId: true, patientId: true, priority: true,
         appointmentDate: true, appointmentTime: true, appointmentType: true, consultationFee: true,
+        consultationMode: true, googleEventId: true,
       },
     })
     if (!existing) {
@@ -829,6 +860,8 @@ export async function update(req, res, next) {
     // its invoice and its commission in a three-way disagreement. (The field is
     // also stripped from updateAppointmentSchema, so it never reaches here.)
     if (body.reminderSent       !== undefined) updates.reminderSent       = body.reminderSent
+    if (body.consultationMode   !== undefined) updates.consultationMode   = body.consultationMode
+    if (body.patientEmail       !== undefined) updates.patientEmail       = body.patientEmail || null
 
     // Status change → auto-set the matching timestamp
     if (body.status !== undefined) {
@@ -906,6 +939,19 @@ export async function update(req, res, next) {
     // price — computeConsultationFee never looked at the type — so correcting
     // "new patient" to "follow-up" relabels the line and leaves the amount the
     // patient was quoted alone.
+    // Turning a visit online (or keeping it online with a new doctor) needs that
+    // doctor's Google Calendar, same as booking it online.
+    const nextMode = updates.consultationMode ?? existing.consultationMode
+    if (nextMode === 'online' && live && (existing.consultationMode !== 'online' || nextDoctorId !== existing.doctorId)) {
+      if (!nextDoctorId || !(await connectedDoctorIds(organizationId)).includes(nextDoctorId)) {
+        return res.status(400).json(refusal(
+          'Google Calendar not connected',
+          "This doctor hasn't connected their Google Calendar, so this can't be an online consultation with them. Keep it in-person, or ask the doctor to connect Google Calendar from their profile.",
+          'DOCTOR_GOOGLE_NOT_CONNECTED',
+        ))
+      }
+    }
+
     const changingDoctor = body.doctorId !== undefined && body.doctorId !== existing.doctorId
     const changingType = body.appointmentType !== undefined && body.appointmentType !== existing.appointmentType
     const repriceNeeded = (changingDoctor || changingType) && live
@@ -1092,6 +1138,12 @@ export async function update(req, res, next) {
 
     // Its queue row may have moved too: the waiting-hall board re-reads.
     if (body.status !== undefined || (movingSlot && live)) emitDisplayRefresh(organizationId)
+
+    // The Meet follows the edit: made, moved, re-hosted or deleted.
+    if (appointment.consultationMode === 'online' || existing.googleEventId) {
+      const meet = await syncMeet(id)
+      if (meet) Object.assign(appointment, meet)
+    }
     res.json({ success: true, data: appointment })
   } catch (err) {
     // Check-in was refused because the doctor has no room to seat the patient in
@@ -1192,6 +1244,16 @@ export async function reschedule(req, res, next) {
           notes: original.notes,
           status: 'scheduled',
           rescheduledFromId: original.id,
+          // The online visit's Meet moves with it: same event, same link — syncMeet
+          // below only shifts its time.
+          consultationMode: original.consultationMode,
+          patientEmail: original.patientEmail,
+          meetLink: original.meetLink,
+          googleEventId: original.googleEventId,
+          meetHostId: original.meetHostId,
+          meetEventStart: original.meetEventStart,
+          meetSyncStatus: original.meetSyncStatus,
+          meetNotifiedAt: original.meetNotifiedAt,
         },
         include: {
           patient: { select: { ...PATIENT_NAME_SELECT, phonePrimary: true } },
@@ -1200,7 +1262,8 @@ export async function reschedule(req, res, next) {
       })
       await tx.appointment.update({
         where: { id: original.id, organizationId },
-        data: { rescheduledToId: newAppointment.id },
+        // The Meet event now belongs to the new row; the old one lets go of it.
+        data: { rescheduledToId: newAppointment.id, googleEventId: null, meetHostId: null },
       })
 
       // The moved visit joins the queue at its new slot, exactly as a freshly
@@ -1245,6 +1308,10 @@ export async function reschedule(req, res, next) {
     }
 
     emitDisplayRefresh(organizationId) // the old slot's queue row left the board
+    if (created.consultationMode === 'online') {
+      const meet = await syncMeet(created.id)
+      if (meet) Object.assign(created, meet)
+    }
     res.status(201).json({ success: true, data: created, message: 'Appointment rescheduled' })
   } catch (err) {
     next(err)
@@ -1343,6 +1410,12 @@ export async function bulkUpdateStatus(req, res, next) {
       return updated
     })
     emitDisplayRefresh(organizationId) // the queue rows moved with them
+
+    // A bulk cancel / no-show deletes those visits' Meet events too.
+    if (status === 'cancelled' || status === 'no_show') {
+      const withMeet = await db.appointment.findMany({ where: { id: { in: inScope }, googleEventId: { not: null } }, select: { id: true } })
+      await Promise.all(withMeet.map((a) => syncMeet(a.id)))
+    }
     res.json({ success: true, count: result.count })
   } catch (err) {
     // Same answer as a single check-in when a doctor has no room to seat the
@@ -1368,6 +1441,10 @@ export async function remove(req, res, next) {
     const deleteWhere = { id, organizationId }
     const myDoctorId = scopedDoctorId(req)
     if (myDoctorId) deleteWhere.doctorId = myDoctorId
+
+    // A deleted online visit takes its Meet event with it (and both people are told).
+    const withMeet = await db.appointment.findFirst({ where: { ...deleteWhere, googleEventId: { not: null } }, select: { id: true } })
+    if (withMeet) await syncMeet(withMeet.id, { beforeDelete: true })
 
     const count = await db.$transaction(async (tx) => {
       const appointment = await tx.appointment.findFirst({ where: deleteWhere, select: { id: true } })
@@ -1405,6 +1482,49 @@ export async function remove(req, res, next) {
     }
 
     res.json({ success: true, message: 'Appointment deleted' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+// POST /:id/meet/retry — make the Google Meet again after it failed (the doctor
+// has since connected Google Calendar, or Google was briefly unreachable).
+export async function retryMeet(req, res, next) {
+  try {
+    const organizationId = getOrgId(req)
+    const where = { id: req.params.id, organizationId }
+    const myDoctorId = scopedDoctorId(req)
+    if (myDoctorId) where.doctorId = myDoctorId
+    const apt = await db.appointment.findFirst({ where, select: { id: true, consultationMode: true } })
+    if (!apt) return res.status(404).json(APPOINTMENT_GONE)
+    if (apt.consultationMode !== 'online') {
+      return res.status(400).json(refusal('Not an online consultation', 'This appointment is in-person, so it has no Meet link.'))
+    }
+    const meet = await syncMeet(apt.id)
+    if (meet?.meetSyncStatus === 'failed') {
+      return res.status(502).json({ ...refusal('Meet link not created', meet.meetSyncError, 'MEET_FAILED'), data: meet })
+    }
+    res.json({ success: true, data: meet, message: 'Google Meet link is ready' })
+  } catch (err) {
+    next(err)
+  }
+}
+
+// POST /:id/meet/resend — send the Meet link to the patient and the doctor again.
+// When no WhatsApp API is set up the answer carries wa.me links for staff to open.
+export async function resendMeetLink(req, res, next) {
+  try {
+    const organizationId = getOrgId(req)
+    const where = { id: req.params.id, organizationId }
+    const myDoctorId = scopedDoctorId(req)
+    if (myDoctorId) where.doctorId = myDoctorId
+    const apt = await db.appointment.findFirst({ where, select: { id: true, meetLink: true } })
+    if (!apt) return res.status(404).json(APPOINTMENT_GONE)
+    if (!apt.meetLink) {
+      return res.status(400).json(refusal('No Meet link yet', 'This appointment has no Google Meet link to send. Use Retry to create it first.'))
+    }
+    const sent = await resendMeet(apt.id)
+    res.json({ success: true, data: sent, message: 'Meet link sent' })
   } catch (err) {
     next(err)
   }
