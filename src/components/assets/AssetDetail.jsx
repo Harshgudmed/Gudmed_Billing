@@ -11,18 +11,12 @@ import { toast } from 'sonner'
 import client, { BASE_URL } from '@/api/client'
 import { showApiError } from '@/lib/apiRequest'
 import { formatMoney, formatDateTime, localYmd } from '@/lib/format'
+import { STATUS_BADGE } from './assetConstants'
 
 // BASE_URL, not a hardcoded '/api': in dev that's what Vite's proxy forwards,
 // but in prod the frontend and backend are on different origins, so a bare
 // '/api/...' resolves against the frontend's own host and 404s there.
 const fileHref = (doc) => `${BASE_URL}${doc.fileUrl}`
-
-const STATUS_BADGE = {
-  ACTIVE: 'bg-green-50 text-green-700 border-green-200',
-  UNDER_REPAIR: 'bg-orange-50 text-orange-700 border-orange-200',
-  RETIRED: 'bg-blue-50 text-blue-700 border-blue-200',
-  DISPOSED: 'bg-gray-100 text-gray-500 border-gray-200',
-}
 
 // Kinds of asset-level document a hospital files. Free text on the server, so
 // this list is just the UI's suggestions — add one here, no backend change.
