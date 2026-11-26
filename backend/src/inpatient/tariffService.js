@@ -7,6 +7,7 @@
 // And computes a segment-aware running bill (bed charges per occupancy window).
 import { db } from '../config/db.js'
 import { round2 } from '../lib/money.js'
+import { ymdInZone } from '../lib/dates.js'
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24
 
@@ -239,8 +240,13 @@ export async function computeBedCharges(organizationId, admissionId, { upToDate 
   // (midday). This avoids the old per-segment Math.ceil bug that billed two
   // bed-days for a same-day transfer. A 0-night (admit & discharge same day)
   // stay bills exactly 1 day, attributed to the admitting segment.
-  const CENSUS_HOUR = 12 // noon snapshot, standard hospital midnight/census convention proxy
-  const dayKey = (d) => { const x = new Date(d); x.setHours(CENSUS_HOUR, 0, 0, 0); return x.getTime() }
+  // Census snapshot at midday. The calendar day is the HOSPITAL's (IST), never
+  // the server's: `setHours(12,…)` resolved against server-local time, so on a
+  // UTC Render box the day boundary fell at 05:30 IST and a bed-day near
+  // midnight was attributed to the wrong calendar day — the total differed by
+  // the server's timezone. Key each timestamp by its IST date at a fixed UTC
+  // noon; IST has no DST, so consecutive IST days differ by exactly MS_PER_DAY.
+  const dayKey = (d) => Date.parse(`${ymdInZone(d)}T12:00:00Z`)
   const firstDay = dayKey(segments[0].startAt)
   const lastDay = dayKey(stayEnd)
   // Inclusive count of calendar days; same-day stay => 1.

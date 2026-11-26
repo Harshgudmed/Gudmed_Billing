@@ -13,6 +13,7 @@
 // otherwise only discover on the day.
 import { db } from '../config/db.js'
 import { bad, conflict, notFound } from '../lib/reqContext.js'
+import { pgAdvisoryXactLock } from '../lib/advisoryLock.js'
 
 // Only these statuses still hold a slot. A cancelled case frees its theatre.
 const OCCUPYING = ['SCHEDULED', 'CONFIRMED', 'CHECKED_IN', 'IN_THEATRE']
@@ -420,9 +421,25 @@ export async function freeSlots(
 //
 // Must be called inside db.$transaction, before assertNoConflict().
 export async function lockTheatre(tx, theatreId) {
-  // Fold the cuid into the 64-bit key the lock takes. Collisions between two
-  // different theatres are harmless — the worst case is one waiting on the other.
-  let h = 0n
-  for (const ch of String(theatreId)) h = (h * 31n + BigInt(ch.charCodeAt(0))) % 9223372036854775783n
-  await tx.$executeRawUnsafe('SELECT pg_advisory_xact_lock($1)', h)
+  await pgAdvisoryXactLock(tx, theatreId)
+}
+
+// Lock the SURGEON and the PATIENT too, not only the theatre.
+//
+// assertNoConflict already refuses a surgeon (or patient) who is operating
+// elsewhere — but two bookings of the SAME surgeon into DIFFERENT theatres lock
+// different theatres, so nothing serializes them: they run assertNoConflict
+// concurrently, each sees the other's row not yet committed, and both save,
+// double-booking the surgeon. These locks make the second booking wait until it
+// can see the first. Prefixed keys keep a surgeon's id from colliding with a
+// theatre's. Always acquire in the order theatre → surgeon → patient (see the
+// call sites) so the fixed lock order can never deadlock.
+export async function lockSurgeon(tx, surgeonId) {
+  if (!surgeonId) return
+  await pgAdvisoryXactLock(tx, `surgeon:${surgeonId}`)
+}
+
+export async function lockPatient(tx, patientId) {
+  if (!patientId) return
+  await pgAdvisoryXactLock(tx, `patient:${patientId}`)
 }

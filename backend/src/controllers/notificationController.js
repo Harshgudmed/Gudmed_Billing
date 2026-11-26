@@ -75,13 +75,29 @@ export async function sendPrescriptionNotification(req, res) {
       items = Array.isArray(raw) ? raw : []
     } catch { items = [] }
 
-    // Enrich items with drug prices from pharmacy catalog
+    // Enrich items with drug prices from pharmacy catalog.
     const enriched = await Promise.all(items.map(async (item) => {
       if (item.unitPrice) return item
-      const drug = await db.pharmacyDrug.findFirst({
-        where: { organizationId: reqOrgId, drugName: { contains: item.drugName, mode: 'insensitive' } },
-        select: { sellingPrice: true },
-      })
+      // Prefer an EXACT (case-insensitive) name match: plain `contains` let
+      // "Dolo" pick up "Dolonex", or a prescribed "Paracetamol" get priced from
+      // whichever strength the query found first — the wrong drug's price was
+      // then texted to the patient and summed into the order total. Fall back to
+      // the previous substring match so anything that resolved before still does
+      // (same exact-then-contains order the in-app PrescriptionPurchaseModal uses).
+      const drugName = typeof item.drugName === 'string' ? item.drugName.trim() : ''
+      let drug = null
+      if (drugName) {
+        drug = await db.pharmacyDrug.findFirst({
+          where: { organizationId: reqOrgId, drugName: { equals: drugName, mode: 'insensitive' } },
+          select: { sellingPrice: true },
+        })
+        if (!drug) {
+          drug = await db.pharmacyDrug.findFirst({
+            where: { organizationId: reqOrgId, drugName: { contains: drugName, mode: 'insensitive' } },
+            select: { sellingPrice: true },
+          })
+        }
+      }
       return { ...item, unitPrice: drug?.sellingPrice || 0 }
     }))
 

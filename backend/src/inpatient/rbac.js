@@ -1,9 +1,16 @@
-// Per-action RBAC for IPD mutations (C6). Demo-safe: when AUTH_ENFORCED is off
-// (no login), nothing is blocked — matching the existing authorize() behaviour.
+// Per-action RBAC for IPD mutations (C6). Demo-safe: when auth is off (no login),
+// nothing is blocked — matching the existing authorize() behaviour.
 // admin / super_admin always pass. Unlisted resources default to allow (reads are
 // not gated here). Future roles (nurse/billing/pharmacist/housekeeping) are mapped
 // now so permissions are correct the moment those roles are enabled.
-const AUTH_ENFORCED = process.env.AUTH_ENFORCED === 'true'
+//
+// The on/off switch is the SAME one the auth middleware uses (isAuthEnforced),
+// not a private `=== 'true'` read. The middleware is fail-closed in production
+// (enforced unless AUTH_ENFORCED=false); a private read here was fail-open
+// (bypassed unless AUTH_ENFORCED=true), so in prod with the var simply unset the
+// door locked but every IPD/OT role rule below was skipped. One source keeps
+// them from drifting.
+import { isAuthEnforced } from '../middleware/auth.js'
 
 const PERMS = {
   // Ward / bed configuration
@@ -103,7 +110,7 @@ const ORDER_COMPLETE_ROLE = {
 }
 
 export function ipdAllowed(req, resource) {
-  if (!AUTH_ENFORCED) return true
+  if (!isAuthEnforced()) return true
   const role = req.user?.role
   if (!role) return false
   if (role === 'admin' || role === 'super_admin') return true
@@ -115,7 +122,7 @@ export function ipdAllowed(req, resource) {
 // Discipline-scoped gate for COMPLETING an order of a given type.
 // Used in addition to ipdAllowed('order-complete').
 export function orderAllowed(req, orderType) {
-  if (!AUTH_ENFORCED) return true
+  if (!isAuthEnforced()) return true
   const role = req.user?.role
   if (!role) return false
   if (role === 'admin' || role === 'super_admin') return true

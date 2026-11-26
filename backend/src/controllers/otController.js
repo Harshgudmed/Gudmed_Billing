@@ -17,7 +17,7 @@ import { dayRange, parseUserDate } from '../lib/dates.js'
 import { PATIENT_NAME_SELECT } from '../lib/patientName.js'
 import { auditIpd } from '../inpatient/audit.js'
 import { ipdAllowed } from '../inpatient/rbac.js'
-import { assertNoConflict, lockTheatre, slotAvailability, freeSlots } from '../ot/schedulingService.js'
+import { assertNoConflict, lockTheatre, lockSurgeon, lockPatient, slotAvailability, freeSlots } from '../ot/schedulingService.js'
 
 // PATIENT_NAME_SELECT already carries id + mrn + the three name parts.
 const patientSelect = { ...PATIENT_NAME_SELECT, phonePrimary: true }
@@ -439,8 +439,13 @@ export async function create(req, res, next) {
 
       const created = await db.$transaction(async (tx) => {
         // Lock FIRST: two users racing for the same empty slot would otherwise
-        // both pass the check and both write.
+        // both pass the check and both write. The surgeon and patient are locked
+        // too (same fixed order everywhere, so no deadlock) — without them, the
+        // same surgeon booked into two different theatres at once races on two
+        // different theatre locks and double-books.
         await lockTheatre(tx, theatreId)
+        await lockSurgeon(tx, primarySurgeonId)
+        await lockPatient(tx, patientId)
         await assertNoConflict(
           { organizationId: ORG_ID, theatreId, primarySurgeonId, patientId, scheduledStart: start, scheduledEnd: end },
           tx,
@@ -586,12 +591,18 @@ export async function update(req, res, next) {
         : new Date(start.getTime() + mins * 60_000)
       if (end <= start) throw bad('Surgery end time must be after the start time')
 
+      const nextSurgeonId = req.body.primarySurgeonId || before.primarySurgeonId
       const row = await db.$transaction(async (tx) => {
+        // Same fixed lock order as a fresh booking (theatre → surgeon → patient),
+        // so rescheduling the same surgeon into two theatres at once can't slip
+        // past assertNoConflict on separate theatre locks.
         await lockTheatre(tx, theatreId)
+        await lockSurgeon(tx, nextSurgeonId)
+        await lockPatient(tx, before.patientId)
         await assertNoConflict(
           {
             organizationId: ORG_ID, theatreId,
-            primarySurgeonId: req.body.primarySurgeonId || before.primarySurgeonId,
+            primarySurgeonId: nextSurgeonId,
             patientId: before.patientId,
             scheduledStart: start, scheduledEnd: end,
             excludeBookingId: id,

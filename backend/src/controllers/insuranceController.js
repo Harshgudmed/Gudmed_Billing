@@ -76,7 +76,14 @@ async function getCases(req, res, ORG_ID) {
     { policyNumber: { contains: term, mode: 'insensitive' } },
   ])
   if (searchWhere) Object.assign(where, searchWhere)
-  const cases = await db.insuranceCase.findMany({
+
+  // Bounded list, not the whole table. This used to load EVERY case WITH every
+  // claim and compute the tiles from that in-memory array — unbounded memory on
+  // a large hospital. listResponse caps the rows (and returns the real `total`
+  // plus a `truncated` flag the screen shows), while the tiles are counted in
+  // the database over the whole filtered set, so they stay accurate past the cap.
+  const body = await listResponse(db.insuranceCase, {
+    req,
     where,
     include: {
       patient: { select: patientSelect },
@@ -84,13 +91,21 @@ async function getCases(req, res, ORG_ID) {
     },
     orderBy: { createdAt: 'desc' },
   })
-  const data = cases.map(withUsage)
-  const stats = {
-    tpaPatients: data.filter((c) => c.payerType === 'TPA').length,
-    insurancePatients: data.filter((c) => c.payerType === 'INSURANCE').length,
-    claimsPending: data.reduce((sum, c) => sum + c.claimsPending, 0),
+  body.data = body.data.map(withUsage)
+
+  const [byPayer, claimsPending] = await Promise.all([
+    db.insuranceCase.groupBy({ by: ['payerType'], where, _count: { _all: true } }),
+    // Claims (across the filtered cases) still awaiting a decision — the same
+    // ['pending','submitted'] set withUsage counts per case.
+    db.insuranceClaim.count({ where: { status: { in: ['pending', 'submitted'] }, case: where } }),
+  ])
+  const payerCount = (type) => byPayer.find((g) => g.payerType === type)?._count._all || 0
+  body.stats = {
+    tpaPatients: payerCount('TPA'),
+    insurancePatients: payerCount('INSURANCE'),
+    claimsPending,
   }
-  res.json({ success: true, data, stats })
+  res.json(body)
 }
 
 // The Billing screen's claims list: one page of claims, newest first, filtered

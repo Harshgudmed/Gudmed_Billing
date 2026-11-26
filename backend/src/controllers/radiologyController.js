@@ -413,35 +413,43 @@ export const create = async (req, res, next) => {
       // (below) flip that foreign order to 'reported'.
       const ownedOrder = await db.radiologyOrder.findFirst({
         where: { id: orderId, organizationId: ORGANIZATION_ID },
-        select: { id: true },
+        select: { id: true, status: true },
       })
       if (!ownedOrder) return res.status(404).json({ success: false, error: 'Radiology order not found' })
+      // A cancelled order never happened — a report must not resurrect it.
+      if (ownedOrder.status === 'cancelled') {
+        return res.status(409).json({ success: false, error: 'This radiology order was cancelled; a report cannot be filed against it.' })
+      }
 
-      const data = await db.radiologyReport.create({
-        data: {
-          organizationId: ORGANIZATION_ID,
-          orderId,
-          status: 'draft',
-          ...(technique !== undefined ? { technique } : {}),
-          ...(findings !== undefined ? { findings } : {}),
-          ...(impression !== undefined ? { impression } : {}),
-          ...(recommendations !== undefined ? { recommendations } : {}),
-          ...(hasCriticalFindings !== undefined ? { hasCriticalFindings } : {}),
-          ...(criticalFindings !== undefined ? { criticalFindings } : {}),
-          ...(criticalNotifiedTo !== undefined ? { criticalNotifiedTo } : {}),
-          ...(comparedWithPrevious !== undefined ? { comparedWithPrevious } : {}),
-          ...(comparisonNotes !== undefined ? { comparisonNotes } : {}),
-          ...(dicomStudyUid !== undefined ? { dicomStudyUid } : {}),
-          ...(templateUsed !== undefined ? { templateUsed } : {}),
-          ...(images !== undefined ? { images } : {}),
-          // Who wrote it — the logged-in user, never the request body.
-          reportedById: await signerId(db, ORGANIZATION_ID, req),
-        },
-      })
+      const fields = {
+        ...(technique !== undefined ? { technique } : {}),
+        ...(findings !== undefined ? { findings } : {}),
+        ...(impression !== undefined ? { impression } : {}),
+        ...(recommendations !== undefined ? { recommendations } : {}),
+        ...(hasCriticalFindings !== undefined ? { hasCriticalFindings } : {}),
+        ...(criticalFindings !== undefined ? { criticalFindings } : {}),
+        ...(criticalNotifiedTo !== undefined ? { criticalNotifiedTo } : {}),
+        ...(comparedWithPrevious !== undefined ? { comparedWithPrevious } : {}),
+        ...(comparisonNotes !== undefined ? { comparisonNotes } : {}),
+        ...(dicomStudyUid !== undefined ? { dicomStudyUid } : {}),
+        ...(templateUsed !== undefined ? { templateUsed } : {}),
+        ...(images !== undefined ? { images } : {}),
+        // Who wrote it — the logged-in user, never the request body.
+        reportedById: await signerId(db, ORGANIZATION_ID, req),
+      }
 
-      await db.radiologyOrder.update({
-        where: { id: orderId },
-        data: { status: 'reported' },
+      // RadiologyReport.orderId is @unique: a plain create on a re-submit would
+      // throw P2002 as a raw 500. Upsert instead (edit the existing report), and
+      // flip the order to 'reported' in the SAME transaction so a report can't
+      // be saved while the order is left stuck 'pending'. status defaults to
+      // 'draft' only on first create — a later edit keeps whatever it reached.
+      const data = await db.$transaction(async (tx) => {
+        const existing = await tx.radiologyReport.findUnique({ where: { orderId }, select: { id: true } })
+        const report = existing
+          ? await tx.radiologyReport.update({ where: { id: existing.id }, data: fields })
+          : await tx.radiologyReport.create({ data: { organizationId: ORGANIZATION_ID, orderId, status: 'draft', ...fields } })
+        await tx.radiologyOrder.update({ where: { id: orderId }, data: { status: 'reported' } })
+        return report
       })
 
       return res.json({ success: true, data })

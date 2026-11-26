@@ -38,6 +38,9 @@ const EMPTY_CLAIM = { claimAmount: '', approvedAmount: '', status: 'pending', di
 
 export default function InsuranceModule() {
   const [cases, setCases] = useState([])
+  // When the server caps the list, it returns the real total — so a case beyond
+  // the cap is not silently hidden; the screen tells staff to narrow the search.
+  const [truncated, setTruncated] = useState(null) // { shown, total } | null
   const [stats, setStats] = useState({ tpaPatients: 0, insurancePatients: 0, claimsPending: 0 })
   const [selectedPatient, setSelectedPatient] = useState(null) // via shared PatientLookup
   const [loading, setLoading] = useState(true)
@@ -62,7 +65,11 @@ export default function InsuranceModule() {
       if (debouncedSearch) params.set('search', debouncedSearch)
       if (payerFilter !== 'all') params.set('payerType', payerFilter)
       const res = await client.get(`/insurance?${params}`)
-      if (res.success) { setCases(res.data || []); if (res.stats) setStats(res.stats) }
+      if (res.success) {
+        setCases(res.data || [])
+        if (res.stats) setStats(res.stats)
+        setTruncated(res.meta?.truncated ? { shown: res.data?.length || 0, total: res.meta.total } : null)
+      }
       else setError(res.error || 'Failed to load')
     } catch (e) { setError(e.message) } finally { setLoading(false) }
   }
@@ -189,6 +196,13 @@ export default function InsuranceModule() {
           ) : error ? (
             <div className="flex flex-col items-center p-8 text-center text-red-600"><AlertCircle className="h-8 w-8 mb-2" />{error}<Button variant="outline" className="mt-3" onClick={fetchCases}>Retry</Button></div>
           ) : (
+            <>
+            {truncated && (
+              <div className="mb-3 flex items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                <AlertCircle className="h-4 w-4 shrink-0" />
+                Showing the first {truncated.shown} of {truncated.total} cases — narrow with search or the payer filter to find the rest.
+              </div>
+            )}
             <Table>
               <TableHeader>
                 <TableRow>
@@ -228,6 +242,7 @@ export default function InsuranceModule() {
                 ))}
               </TableBody>
             </Table>
+            </>
           )}
         </CardContent>
       </Card>

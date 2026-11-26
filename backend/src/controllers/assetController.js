@@ -52,6 +52,10 @@ function withComputed(asset, now = new Date(), canSeeMoney = true) {
     delete out.bookValue
     delete out.accumulatedDepreciation
     if (Array.isArray(out.maintenanceLogs)) out.maintenanceLogs = out.maintenanceLogs.map(({ cost, ...m }) => m)
+    // A purchase invoice carries vendor prices — keep it out of a non-manager's
+    // asset detail, same as the cost fields above. Compliance/warranty/
+    // inspection documents stay visible.
+    if (Array.isArray(out.documents)) out.documents = out.documents.filter((d) => d.docType !== 'invoice')
   }
   return out
 }
@@ -182,11 +186,12 @@ const NUMBER_FIELDS = new Set(['purchaseCost', 'amcCost', 'usefulLifeYears', 're
 // IDOR guard: a vendor/department id sent in the body must belong to the
 // caller's own hospital — otherwise the asset would silently link to (and
 // later disclose the name of) another hospital's vendor or department.
-async function assertSameOrgRefs({ vendorId, amcVendorId, departmentId }, organizationId) {
+async function assertSameOrgRefs({ vendorId, amcVendorId, departmentId, assignedToUserId }, organizationId) {
   const checks = []
   if (vendorId) checks.push(['Vendor', db.vendor.findFirst({ where: { id: vendorId, organizationId }, select: { id: true } })])
   if (amcVendorId) checks.push(['AMC vendor', db.vendor.findFirst({ where: { id: amcVendorId, organizationId }, select: { id: true } })])
   if (departmentId) checks.push(['Department', db.department.findFirst({ where: { id: departmentId, organizationId }, select: { id: true } })])
+  if (assignedToUserId) checks.push(['Assigned user', db.user.findFirst({ where: { id: assignedToUserId, organizationId }, select: { id: true } })])
   for (const [label, promise] of checks) {
     if (!(await promise)) throw bad(`${label} not found`)
   }
