@@ -12,8 +12,8 @@ import client from '@/api/client'
 import { purchaseApi } from '@/api/purchaseApi'
 import { showApiError } from '@/lib/apiRequest'
 import { localYmd } from '@/lib/format'
+import { ASSET_CATEGORIES } from './assetConstants'
 
-const CATEGORIES = ['Medical Equipment', 'Furniture', 'IT Equipment', 'Vehicle', 'Other']
 const STATUSES = [
   { value: 'ACTIVE', label: 'Active' },
   { value: 'UNDER_REPAIR', label: 'Under Repair' },
@@ -105,7 +105,7 @@ export default function AssetForm({ open, onOpenChange, asset, onSaved }) {
                 <Label>Category *</Label>
                 <Select value={form.category} onValueChange={set('category')}>
                   <SelectTrigger className="mt-1"><SelectValue placeholder="Select category" /></SelectTrigger>
-                  <SelectContent>{CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
+                  <SelectContent>{ASSET_CATEGORIES.map((c) => <SelectItem key={c} value={c}>{c}</SelectItem>)}</SelectContent>
                 </Select>
               </div>
               <div><Label>Serial Number</Label><Input className="mt-1" value={form.serialNumber} onChange={setInput('serialNumber')} /></div>

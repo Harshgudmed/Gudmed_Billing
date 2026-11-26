@@ -9,6 +9,7 @@ import { getOrgId } from '../lib/reqContext.js'
 import { canManageMasters, canSeeBills, canSeeVendors, canReceive, requirePurchaseOn } from '../lib/purchaseAccess.js'
 import { PATIENT_DOC_MIME, PATIENT_DOC_EXT, PATIENT_DOC_MAX_BYTES, PATIENT_DOC_TYPES_LABEL, PATIENT_DOC_ROLES, patientDocUploadError } from '../lib/patientDocumentUpload.js'
 import { canManageAssets } from '../lib/assetAccess.js'
+import { doctorPatientFilter, doctorOwnsPatient } from '../utils/scope.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const UPLOAD_ROOT = path.join(__dirname, '..', '..', 'uploads')
@@ -436,6 +437,110 @@ router.get('/asset-maintenance-documents/:filename', authenticate, async (req, r
   } catch (err) { next(err) }
 })
 
+// ─── Asset document upload (compliance/inspection certificate, warranty, etc.) ─
+// Attached to the asset itself (not a maintenance visit). Same mechanics and
+// allowed types as the maintenance-document upload above; `docType` is an
+// optional free-text category (compliance | warranty | inspection | invoice |
+// other) so a hospital files its own kinds.
+
+const assetDocStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => {
+    const dir = path.join(UPLOAD_ROOT, 'asset-documents')
+    fs.mkdirSync(dir, { recursive: true })
+    cb(null, dir)
+  },
+  filename: (_req, file, cb) => {
+    const suffix = `${Date.now()}-${Math.round(Math.random() * 1e9)}`
+    cb(null, `assetdoc-${suffix}${ASSET_MAINT_DOC_EXT[file.mimetype] || ''}`)
+  },
+})
+
+const uploadAssetDoc = multer({
+  storage: assetDocStorage,
+  limits: { fileSize: 10 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, cb) => {
+    if (ASSET_MAINT_DOC_MIME.has(file.mimetype)) return cb(null, true)
+    cb(new Error('Only PDF, Word (.doc/.docx), JPG or PNG files are allowed'))
+  },
+})
+
+// POST /uploads/asset-documents — attach a certificate/document to an asset
+router.post('/asset-documents', authenticate, (req, res, next) => {
+  if (!canManageAssets(req)) return res.status(403).json({ success: false, error: 'Only an administrator or the Purchase/Store team attach asset documents' })
+  uploadAssetDoc.single('document')(req, res, (err) => {
+    if (err) return res.status(400).json({ success: false, error: err.message || 'Upload failed' })
+    next()
+  })
+}, async (req, res, next) => {
+  try {
+    const orgId = getOrgId(req)
+    const { assetId, docType, label } = req.body
+    if (!assetId) return res.status(400).json({ success: false, error: 'assetId is required' })
+    if (!req.file) return res.status(400).json({ success: false, error: 'No file uploaded' })
+
+    // Confirm the asset belongs to this hospital (IDOR guard)
+    const asset = await db.asset.findFirst({ where: { id: assetId, organizationId: orgId }, select: { id: true } })
+    if (!asset) {
+      fs.unlinkSync(req.file.path)
+      return res.status(404).json({ success: false, error: 'Asset not found' })
+    }
+
+    const fileUrl = `/uploads/asset-documents/${req.file.filename}`
+    const doc = await db.assetDocument.create({
+      data: {
+        organizationId: orgId,
+        assetId,
+        docType: docType?.trim() || null,
+        label: label?.trim() || null,
+        fileName: req.file.originalname,
+        fileUrl,
+        uploadedById: req.user?.id || null,
+      },
+    })
+    res.json({ success: true, data: doc })
+  } catch (err) {
+    if (req.file) fs.unlink(req.file.path, () => {})
+    next(err)
+  }
+})
+
+// DELETE /uploads/asset-documents/:id — remove an attachment (its file + row)
+router.delete('/asset-documents/:id', authenticate, async (req, res, next) => {
+  try {
+    if (!canManageAssets(req)) return res.status(403).json({ success: false, error: 'Only an administrator or the Purchase/Store team remove asset documents' })
+    const orgId = getOrgId(req)
+    const doc = await db.assetDocument.findFirst({ where: { id: req.params.id, organizationId: orgId } })
+    if (!doc) return res.status(404).json({ success: false, error: 'Document not found' })
+    await db.assetDocument.delete({ where: { id: doc.id } })
+    const filePath = path.join(UPLOAD_ROOT, 'asset-documents', path.basename(doc.fileUrl))
+    if (filePath.startsWith(UPLOAD_ROOT)) fs.unlink(filePath, () => {})
+    res.json({ success: true })
+  } catch (err) { next(err) }
+})
+
+// GET /uploads/asset-documents/:filename — serve one to this hospital's staff
+router.get('/asset-documents/:filename', authenticate, async (req, res, next) => {
+  try {
+    const { filename } = req.params
+    if (!/^[A-Za-z0-9._-]+$/.test(filename) || filename.includes('..')) {
+      return res.status(404).json({ success: false, error: 'File not found' })
+    }
+    const doc = await db.assetDocument.findFirst({
+      where: { fileUrl: `/uploads/asset-documents/${filename}` },
+      select: { organizationId: true },
+    })
+    if (!doc || getOrgId(req) !== doc.organizationId) {
+      return res.status(404).json({ success: false, error: 'File not found' })
+    }
+    const filePath = path.join(UPLOAD_ROOT, 'asset-documents', filename)
+    if (!filePath.startsWith(UPLOAD_ROOT) || !fs.existsSync(filePath)) {
+      return res.status(404).json({ success: false, error: 'File not found' })
+    }
+    res.setHeader('Cache-Control', 'private, no-store')
+    return res.sendFile(filePath)
+  } catch (err) { next(err) }
+})
+
 // ─── Patient clinical document upload (doctor / nurse) ────────────────────────
 // A doctor or nurse attaches reports — lab, radiology, prescriptions, consent,
 // clinical photos — to a patient, optionally tagged to the OPD consultation or
@@ -484,6 +589,11 @@ router.post('/patient-documents', authenticate, authorize(...PATIENT_DOC_ROLES),
     // hospital, and the visit must belong to this patient.
     const patient = await db.patient.findFirst({ where: { id: patientId, organizationId: orgId }, select: { id: true } })
     if (!patient) { removeFiles(files); return res.status(404).json({ success: false, error: 'Patient not found' }) }
+    // A doctor uploads only onto their own patients, as everywhere else.
+    if (doctorPatientFilter(req) && !(await doctorOwnsPatient(req.user.userId, patientId))) {
+      removeFiles(files)
+      return res.status(404).json({ success: false, error: 'Patient not found' })
+    }
     if (consultationId) {
       const c = await db.consultation.findFirst({ where: { id: consultationId, organizationId: orgId, patientId }, select: { id: true } })
       if (!c) { removeFiles(files); return res.status(404).json({ success: false, error: 'Consultation not found for this patient' }) }
@@ -518,15 +628,19 @@ router.post('/patient-documents', authenticate, authorize(...PATIENT_DOC_ROLES),
 })
 
 // DELETE /uploads/patient-documents/:id  — remove a document (row + file).
-// Doctor, nurse and admin may delete; only within their own hospital.
+// Doctor, nurse and admin may delete; only within their own hospital, and a
+// doctor only within their own patients.
 router.delete('/patient-documents/:id', authenticate, authorize(...PATIENT_DOC_ROLES), async (req, res, next) => {
   try {
     const orgId = getOrgId(req)
     const doc = await db.patientDocument.findFirst({
       where: { id: req.params.id, organizationId: orgId },
-      select: { id: true, fileUrl: true },
+      select: { id: true, fileUrl: true, patientId: true },
     })
     if (!doc) return res.status(404).json({ success: false, error: 'Document not found' })
+    if (doctorPatientFilter(req) && !(await doctorOwnsPatient(req.user.userId, doc.patientId))) {
+      return res.status(404).json({ success: false, error: 'Document not found' })
+    }
 
     await db.patientDocument.delete({ where: { id: doc.id } })
 

@@ -1418,6 +1418,15 @@ async function createPostCharge(req, res, orgId, body) {
           .status(404)
           .json({ success: false, error: "Admission not found" });
       }
+      // A charge must not land after discharge froze the bill — it would be an
+      // orphan line on a closed bill that no one collects. Only an admitted
+      // patient can accrue charges (same rule as createConsultation above).
+      if (admissionBelongsToOrg.status !== "admitted") {
+        return res.status(409).json({
+          success: false,
+          error: "Patient is not currently admitted — cannot post a charge",
+        });
+      }
       // Idempotency: skip if this source line was already posted (org-scoped).
       if (sourceModule && sourceRef) {
         const dup = await db.ipdCharge
@@ -1552,19 +1561,35 @@ async function createPostCharge(req, res, orgId, body) {
         });
       }
 
-      const charge = await db.ipdCharge.create({
-        data: {
-          organizationId: orgId,
-          admissionId,
-          ...chargeData,
-          status: "ACTIVE",
-          postedById: req.user?.id || null,
-          postedByName: req.user?.fullName || null,
-          serviceDate: serviceDate ? new Date(serviceDate) : new Date(),
-          sourceModule: sourceModule || (pharmacyDrugId ? "PHARMACY" : "IPD"),
-          sourceRef: sourceRef || null,
-        },
-      });
+      let charge;
+      try {
+        charge = await db.ipdCharge.create({
+          data: {
+            organizationId: orgId,
+            admissionId,
+            ...chargeData,
+            status: "ACTIVE",
+            postedById: req.user?.id || null,
+            postedByName: req.user?.fullName || null,
+            serviceDate: serviceDate ? new Date(serviceDate) : new Date(),
+            sourceModule: sourceModule || (pharmacyDrugId ? "PHARMACY" : "IPD"),
+            sourceRef: sourceRef || null,
+          },
+        });
+      } catch (e) {
+        // The findFirst dedup check above is best-effort; the real guard against a
+        // concurrent double-submit (two dispenses posted in the same instant both
+        // passing that check) is the (org, sourceModule, sourceRef) unique index.
+        // The loser lands here with P2002 — return the charge that won as a clean
+        // deduped response instead of letting it surface as a 500.
+        if (e.code === "P2002" && sourceModule && sourceRef) {
+          const existing = await db.ipdCharge
+            .findFirst({ where: { organizationId: orgId, sourceModule, sourceRef } })
+            .catch(() => null);
+          if (existing) return res.json({ success: true, data: existing, deduped: true });
+        }
+        throw e;
+      }
       await auditIpd(req, orgId, {
         action: "charge",
         entityType: "ipd.charge",
@@ -2071,38 +2096,61 @@ async function createDischargeFinalize(req, res, orgId, body) {
           .status(409)
           .json({ success: false, error: "Already discharged" });
 
-      const updated = await db.$transaction(async (tx) => {
-        const upd = await tx.admission.update({
-          where: { id: admissionId },
-          data: {
-            status: "discharged",
-            admissionState: typeCfg.state,
-            dischargeType,
-            dischargeDate: new Date(),
-            dischargeDiagnosis: body.dischargeDiagnosis ?? undefined,
-            dischargeCondition: body.dischargeCondition ?? undefined,
-            treatmentSummary: body.treatmentSummary ?? undefined,
-            medicationsOnDischarge: body.medicationsOnDischarge ?? undefined,
-            followUpInstructions: body.followUpInstructions ?? undefined,
-            followUpDate: body.followUpDate
-              ? new Date(body.followUpDate)
-              : undefined,
-            dischargeNotes: body.dischargeNotes ?? undefined,
-          },
-        });
-        await tx.bedOccupancy.updateMany({
-          where: { admissionId, endAt: null },
-          data: { endAt: new Date() },
-        });
-        // Free the bed (housekeeping removed → straight to available).
-        if (admission.bedId) {
-          await tx.bed.update({
-            where: { id: admission.bedId },
-            data: { status: "available" },
+      let updated;
+      try {
+        updated = await db.$transaction(async (tx) => {
+          // Atomically CLAIM the discharge: only a still-admitted row flips. The
+          // status check above is just a fast pre-check — two discharge clicks in
+          // the same instant both pass it, so without this they would both close
+          // the bed and finalize the bill. updateMany reporting 0 rows means
+          // someone else won the race.
+          const claim = await tx.admission.updateMany({
+            where: {
+              id: admissionId,
+              organizationId: orgId,
+              status: { not: "discharged" },
+            },
+            data: {
+              status: "discharged",
+              admissionState: typeCfg.state,
+              dischargeType,
+              dischargeDate: new Date(),
+              dischargeDiagnosis: body.dischargeDiagnosis ?? undefined,
+              dischargeCondition: body.dischargeCondition ?? undefined,
+              treatmentSummary: body.treatmentSummary ?? undefined,
+              medicationsOnDischarge: body.medicationsOnDischarge ?? undefined,
+              followUpInstructions: body.followUpInstructions ?? undefined,
+              followUpDate: body.followUpDate
+                ? new Date(body.followUpDate)
+                : undefined,
+              dischargeNotes: body.dischargeNotes ?? undefined,
+            },
           });
-        }
-        return upd;
-      });
+          if (claim.count === 0) {
+            const err = new Error("Already discharged");
+            err.isConflict = true;
+            throw err;
+          }
+          await tx.bedOccupancy.updateMany({
+            where: { admissionId, endAt: null },
+            data: { endAt: new Date() },
+          });
+          // Free the bed (housekeeping removed → straight to available).
+          if (admission.bedId) {
+            await tx.bed.update({
+              where: { id: admission.bedId },
+              data: { status: "available" },
+            });
+          }
+          return tx.admission.findUnique({ where: { id: admissionId } });
+        });
+      } catch (e) {
+        if (e.isConflict)
+          return res
+            .status(409)
+            .json({ success: false, error: "Already discharged" });
+        throw e;
+      }
 
       await auditIpd(req, orgId, {
         action: "discharge",
@@ -2150,30 +2198,50 @@ async function createMarkExit(req, res, orgId, body) {
         return res
           .status(409)
           .json({ success: false, error: "Already discharged" });
-      const updated = await db.$transaction(async (tx) => {
-        const upd = await tx.admission.update({
-          where: { id: admissionId },
-          data: {
-            status: "discharged",
-            admissionState: typeCfg.state,
-            dischargeType,
-            dischargeDate: new Date(),
-            dischargeNotes: body.reason || `Marked ${dischargeType}`,
-          },
-        });
-        await tx.bedOccupancy.updateMany({
-          where: { admissionId, endAt: null },
-          data: { endAt: new Date() },
-        });
-        // Free the bed (housekeeping removed → straight to available).
-        if (admission.bedId) {
-          await tx.bed.update({
-            where: { id: admission.bedId },
-            data: { status: "available" },
+      let updated;
+      try {
+        updated = await db.$transaction(async (tx) => {
+          // Atomically claim the exit, same as discharge-finalize: a double click
+          // must not close the bed twice or mark two exits.
+          const claim = await tx.admission.updateMany({
+            where: {
+              id: admissionId,
+              organizationId: orgId,
+              status: { not: "discharged" },
+            },
+            data: {
+              status: "discharged",
+              admissionState: typeCfg.state,
+              dischargeType,
+              dischargeDate: new Date(),
+              dischargeNotes: body.reason || `Marked ${dischargeType}`,
+            },
           });
-        }
-        return upd;
-      });
+          if (claim.count === 0) {
+            const err = new Error("Already discharged");
+            err.isConflict = true;
+            throw err;
+          }
+          await tx.bedOccupancy.updateMany({
+            where: { admissionId, endAt: null },
+            data: { endAt: new Date() },
+          });
+          // Free the bed (housekeeping removed → straight to available).
+          if (admission.bedId) {
+            await tx.bed.update({
+              where: { id: admission.bedId },
+              data: { status: "available" },
+            });
+          }
+          return tx.admission.findUnique({ where: { id: admissionId } });
+        });
+      } catch (e) {
+        if (e.isConflict)
+          return res
+            .status(409)
+            .json({ success: false, error: "Already discharged" });
+        throw e;
+      }
       await auditIpd(req, orgId, {
         action: "discharge",
         entityType: "ipd.admission",

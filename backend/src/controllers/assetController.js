@@ -33,9 +33,12 @@ function requireManager(req) {
 
 // Read-time flags — never stored, so they can never drift from the dates they
 // come from (the same reason rate-contract "expired" is a query, not a column).
-function withComputed(asset, now = new Date()) {
+// `canSeeMoney` false strips procurement cost from the response: a nurse or
+// receptionist can read the register but not purchase/AMC spend or book value,
+// the same way the store keeper is kept from vendor prices (hideMoney).
+function withComputed(asset, now = new Date(), canSeeMoney = true) {
   const soon = new Date(now.getTime() + DUE_SOON_DAYS * 24 * 60 * 60 * 1000)
-  return {
+  const out = {
     ...asset,
     maintenanceOverdue: !!(asset.nextMaintenanceDue && asset.nextMaintenanceDue < now),
     maintenanceDueSoon: !!(asset.nextMaintenanceDue && asset.nextMaintenanceDue >= now && asset.nextMaintenanceDue <= soon),
@@ -43,6 +46,18 @@ function withComputed(asset, now = new Date()) {
     amcExpired: !!(asset.amcExpiry && asset.amcExpiry < now),
     ...depreciationFor(asset, now),
   }
+  if (!canSeeMoney) {
+    delete out.purchaseCost
+    delete out.amcCost
+    delete out.bookValue
+    delete out.accumulatedDepreciation
+    if (Array.isArray(out.maintenanceLogs)) out.maintenanceLogs = out.maintenanceLogs.map(({ cost, ...m }) => m)
+    // A purchase invoice carries vendor prices — keep it out of a non-manager's
+    // asset detail, same as the cost fields above. Compliance/warranty/
+    // inspection documents stay visible.
+    if (Array.isArray(out.documents)) out.documents = out.documents.filter((d) => d.docType !== 'invoice')
+  }
+  return out
 }
 
 // Fires one bell notification per asset the first time it's found due within
@@ -127,7 +142,8 @@ export async function list(req, res, next) {
         return summary
       },
     })
-    body.data = body.data.map((a) => withComputed(a))
+    const canSeeMoney = canManageAssets(req)
+    body.data = body.data.map((a) => withComputed(a, new Date(), canSeeMoney))
     res.json(body)
   } catch (err) {
     next(err)
@@ -144,10 +160,11 @@ export async function getOne(req, res, next) {
         vendor: { select: { id: true, name: true } },
         amcVendor: { select: { id: true, name: true } },
         maintenanceLogs: { orderBy: { performedAt: 'desc' }, include: { vendor: { select: { id: true, name: true } }, documents: true } },
+        documents: { orderBy: { uploadedAt: 'desc' } },
       },
     })
     if (!asset) throw notFound('Asset not found')
-    res.json({ success: true, data: withComputed(asset) })
+    res.json({ success: true, data: withComputed(asset, new Date(), canManageAssets(req)) })
   } catch (err) {
     next(err)
   }
@@ -165,6 +182,20 @@ const DATE_FIELDS = new Set(['purchaseDate', 'warrantyExpiry', 'amcStartDate', '
 // columns reject a string outright, so they must be coerced here, not just
 // passed through like the rest of EDITABLE_FIELDS.
 const NUMBER_FIELDS = new Set(['purchaseCost', 'amcCost', 'usefulLifeYears', 'residualValue', 'maintenanceIntervalDays'])
+
+// IDOR guard: a vendor/department id sent in the body must belong to the
+// caller's own hospital — otherwise the asset would silently link to (and
+// later disclose the name of) another hospital's vendor or department.
+async function assertSameOrgRefs({ vendorId, amcVendorId, departmentId, assignedToUserId }, organizationId) {
+  const checks = []
+  if (vendorId) checks.push(['Vendor', db.vendor.findFirst({ where: { id: vendorId, organizationId }, select: { id: true } })])
+  if (amcVendorId) checks.push(['AMC vendor', db.vendor.findFirst({ where: { id: amcVendorId, organizationId }, select: { id: true } })])
+  if (departmentId) checks.push(['Department', db.department.findFirst({ where: { id: departmentId, organizationId }, select: { id: true } })])
+  if (assignedToUserId) checks.push(['Assigned user', db.user.findFirst({ where: { id: assignedToUserId, organizationId }, select: { id: true } })])
+  for (const [label, promise] of checks) {
+    if (!(await promise)) throw bad(`${label} not found`)
+  }
+}
 
 function pickFields(body) {
   const data = {}
@@ -193,6 +224,7 @@ export async function create(req, res, next) {
     // Spread first, then the validated/trimmed fields — otherwise pickFields'
     // untrimmed copies of name/category would silently win over these.
     const data = pickFields(req.body)
+    await assertSameOrgRefs(data, organizationId)
     const asset = await db.$transaction(async (tx) => {
       const assetTag = await nextMasterCode(tx, organizationId, 'ASSET', 'AST')
       return tx.asset.create({
@@ -218,6 +250,7 @@ export async function update(req, res, next) {
     if (data.name === null) delete data.name
     if (data.category === null) delete data.category
     if (data.status === null) delete data.status
+    await assertSameOrgRefs(data, organizationId)
     const asset = await db.asset.update({ where: { id: existing.id }, data })
     res.json({ success: true, data: withComputed(asset) })
   } catch (err) {
@@ -248,6 +281,7 @@ export async function logMaintenance(req, res, next) {
     const organizationId = getOrgId(req)
     const performedAt = req.body.performedAt ? new Date(req.body.performedAt) : new Date()
     if (Number.isNaN(performedAt.getTime())) throw bad('A valid performedAt date is required')
+    await assertSameOrgRefs({ vendorId: req.body.vendorId }, organizationId)
 
     const asset = await db.$transaction(async (tx) => {
       const existing = await tx.asset.findFirst({ where: { id: req.params.id, organizationId } })

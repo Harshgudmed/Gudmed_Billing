@@ -11,18 +11,23 @@ import { toast } from 'sonner'
 import client, { BASE_URL } from '@/api/client'
 import { showApiError } from '@/lib/apiRequest'
 import { formatMoney, formatDateTime, localYmd } from '@/lib/format'
+import { STATUS_BADGE } from './assetConstants'
 
 // BASE_URL, not a hardcoded '/api': in dev that's what Vite's proxy forwards,
 // but in prod the frontend and backend are on different origins, so a bare
 // '/api/...' resolves against the frontend's own host and 404s there.
 const fileHref = (doc) => `${BASE_URL}${doc.fileUrl}`
 
-const STATUS_BADGE = {
-  ACTIVE: 'bg-green-50 text-green-700 border-green-200',
-  UNDER_REPAIR: 'bg-orange-50 text-orange-700 border-orange-200',
-  RETIRED: 'bg-blue-50 text-blue-700 border-blue-200',
-  DISPOSED: 'bg-gray-100 text-gray-500 border-gray-200',
-}
+// Kinds of asset-level document a hospital files. Free text on the server, so
+// this list is just the UI's suggestions — add one here, no backend change.
+const ASSET_DOC_TYPES = [
+  { value: 'compliance', label: 'Compliance / Inspection Certificate' },
+  { value: 'warranty', label: 'Warranty Document' },
+  { value: 'inspection', label: 'Inspection Report' },
+  { value: 'invoice', label: 'Purchase Invoice' },
+  { value: 'other', label: 'Other' },
+]
+const DOC_TYPE_LABEL = Object.fromEntries(ASSET_DOC_TYPES.map((t) => [t.value, t.label]))
 
 function InfoRow({ label, value }) {
   return (
@@ -82,6 +87,50 @@ export default function AssetDetail({ id, open, onOpenChange, onChanged, canMana
       load()
     } catch (err) {
       showApiError(err, 'Could not remove the attachment')
+    }
+  }
+
+  // Asset-level documents (compliance/inspection certificate, warranty, etc.) —
+  // same upload mechanics as the per-maintenance bills above, but attached to
+  // the asset. The chosen docType is held in a ref until the file comes back.
+  const assetDocInputRef = useRef(null)
+  const pendingDocType = useRef('compliance')
+  const [assetDocType, setAssetDocType] = useState('compliance')
+  const [uploadingAssetDoc, setUploadingAssetDoc] = useState(false)
+
+  const pickAssetDoc = (docType) => {
+    pendingDocType.current = docType
+    assetDocInputRef.current?.click()
+  }
+
+  const onAssetDocChosen = async (e) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setUploadingAssetDoc(true)
+    try {
+      const fd = new FormData()
+      fd.append('assetId', asset.id)
+      fd.append('docType', pendingDocType.current)
+      fd.append('document', file)
+      await client.post('/uploads/asset-documents', fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+      toast.success('Document attached')
+      load()
+    } catch (err) {
+      showApiError(err, 'Could not attach the document')
+    } finally {
+      setUploadingAssetDoc(false)
+    }
+  }
+
+  const removeAssetDoc = async (docId) => {
+    if (!window.confirm('Remove this document?')) return
+    try {
+      await client.delete(`/uploads/asset-documents/${docId}`)
+      toast.success('Document removed')
+      load()
+    } catch (err) {
+      showApiError(err, 'Could not remove the document')
     }
   }
 
@@ -155,6 +204,52 @@ export default function AssetDetail({ id, open, onOpenChange, onChanged, canMana
             </div>
 
             {asset.notes && <p className="text-sm text-gray-600 border-l-4 border-gray-200 pl-3">{asset.notes}</p>}
+
+            {/* Asset-level documents — compliance/inspection certificates,
+                warranty papers, invoices. Same upload mechanics as the
+                maintenance bills, attached to the asset itself. */}
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="text-sm font-semibold text-gray-700 flex items-center gap-2">
+                  <FileText className="h-4 w-4" />Documents &amp; Certificates
+                </div>
+                {canManage && (
+                  <div className="flex items-center gap-2">
+                    <select value={assetDocType} onChange={(e) => setAssetDocType(e.target.value)}
+                      className="h-8 rounded-md border border-gray-300 bg-white px-2 text-sm">
+                      {ASSET_DOC_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
+                    </select>
+                    <Button size="sm" variant="outline" disabled={uploadingAssetDoc} onClick={() => pickAssetDoc(assetDocType)}>
+                      {uploadingAssetDoc ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Paperclip className="h-4 w-4 mr-1.5" />}Upload
+                    </Button>
+                  </div>
+                )}
+              </div>
+              <input ref={assetDocInputRef} type="file" className="hidden"
+                accept="image/jpeg,image/png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                onChange={onAssetDocChosen} />
+              {(asset.documents || []).length === 0 ? (
+                <p className="text-sm text-gray-400">No documents uploaded yet.</p>
+              ) : (
+                <div className="border rounded-md divide-y">
+                  {asset.documents.map((d) => (
+                    <div key={d.id} className="flex items-center justify-between gap-2 px-3 py-2">
+                      <a href={fileHref(d)} target="_blank" rel="noreferrer" className="flex items-center gap-2 text-sm text-blue-600 hover:underline min-w-0">
+                        <FileText className="h-4 w-4 shrink-0" /><span className="truncate">{d.fileName}</span>
+                      </a>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Badge variant="outline" className="text-[11px]">{DOC_TYPE_LABEL[d.docType] || d.docType || 'Document'}</Badge>
+                        {canManage && (
+                          <button type="button" onClick={() => removeAssetDoc(d.id)} title="Remove" className="text-gray-400 hover:text-red-600">
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
 
             <div className="space-y-2">
               <div className="flex items-center justify-between">

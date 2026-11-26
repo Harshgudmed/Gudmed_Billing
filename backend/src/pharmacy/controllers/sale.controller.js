@@ -287,8 +287,19 @@ export async function cancel(req, res, next) {
       })
       if (!sale) throw makeError('Sale not found', 404, 'SALE_NOT_FOUND')
       // Guarded, not assumed: cancelling twice would return the stock twice and
-      // leave the shelf claiming medicine that was never returned.
+      // leave the shelf claiming medicine that was never returned. The plain
+      // read above is not enough — under Read Committed two concurrent cancels
+      // both pass it. Atomically CLAIM the cancellation with a conditional
+      // update: the row lock serialises them, so the second one gets count 0
+      // and stops here, before any stock is returned.
       if (sale.paymentStatus === 'cancelled') {
+        throw makeError('This sale is already cancelled', 409, 'ALREADY_CANCELLED')
+      }
+      const claim = await tx.pharmacySale.updateMany({
+        where: { id: sale.id, paymentStatus: { not: 'cancelled' } },
+        data: { paymentStatus: 'cancelled' },
+      })
+      if (claim.count === 0) {
         throw makeError('This sale is already cancelled', 409, 'ALREADY_CANCELLED')
       }
 
@@ -312,16 +323,14 @@ export async function cancel(req, res, next) {
       }
 
       // Voided, never deleted: the row is the record of what was dispensed and
-      // later reversed, and the ledger rows point at its id.
+      // later reversed, and the ledger rows point at its id. The status was
+      // already set by the atomic claim above; just read the final row back.
       //
       // The reason is written onto the StockLedger rows above, not onto the sale —
       // PharmacySale has no free-text column, and adding one is a migration this
       // change does not need. The ledger is the better home anyway: it is the row
       // an auditor reads when asking why the shelf count moved.
-      const updated = await tx.pharmacySale.update({
-        where: { id: sale.id },
-        data: { paymentStatus: 'cancelled' },
-      })
+      const updated = await tx.pharmacySale.findUnique({ where: { id: sale.id } })
 
       return { sale: updated, stockReturned: returned }
     })

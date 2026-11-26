@@ -35,7 +35,7 @@ export const MODULES = {
   pharmacy:             { path: 'pharmacy',              label: 'Pharmacy',             toggle: 'pharmacy' },
   billing:              { path: 'billing',               label: 'Billing',              toggle: null },
   doctorAccountability: { path: 'doctor-accountability', label: 'Doctor Accountability', toggle: 'doctorAccountability' },
-  assetManagement:      { path: 'assets',                label: 'Asset Management',     toggle: 'assetManagement' },
+  assetManagement:      { path: 'assets',                label: 'Facility Management / IBMS', toggle: 'assetManagement' },
   settings:             { path: 'settings',              label: 'Settings',             toggle: null },
 }
 

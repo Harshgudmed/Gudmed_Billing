@@ -203,7 +203,9 @@ router.use('/pre-registration',      authorize(), preRegistrationRoutes)
 router.use('/ot',                    authorize('doctor', 'nurse', 'receptionist', 'billing', 'billing_clerk'), otRoutes)
 // The case documents. Same door as /ot; who may WRITE each one is narrowed per
 // document inside the controller.
-router.use('/ot-clinical',           authorize('doctor', 'nurse', 'receptionist', 'billing', 'billing_clerk'), otClinicalRoutes)
+// OT clinical records are PHI (diagnosis, allergies, anaesthesia, operative
+// notes) — clinical + front-desk staff only. Billing must not read them.
+router.use('/ot-clinical',           authorize('doctor', 'nurse', 'receptionist'), otClinicalRoutes)
 // Purchase holds the hospital's spending — vendors, prices, payments — so it
 // is refused at the door to everyone but the people who run it (admin and
 // super_admin always pass). The two roles are added to Settings with the

@@ -6,42 +6,12 @@ import { dayRange, ymdInZone } from '../lib/dates.js'
 import { generateUHID } from '../lib/counters.js'
 import { getOrgId } from "../lib/reqContext.js";
 import { PATIENT_DOC_ROLES } from '../lib/patientDocumentUpload.js'
+import { doctorPatientFilter, doctorOwnsPatient } from '../utils/scope.js'
 import { z } from 'zod'
 
 // Who keeps the patient register (deactivating a patient). Mirrored on the
 // Patients screen (PatientsModule canRemove).
 const PATIENT_REGISTRARS = new Set(['admin', 'super_admin', 'receptionist'])
-
-// Doctors only see their own patients — those they have an appointment or consultation
-// with. Returns a Prisma `where` fragment for the doctor, or null for every other role.
-//
-// Data scoping is INDEPENDENT of AUTH_ENFORCED (the login flag): a logged-in doctor is
-// always scoped to their own patients, even in demo mode. See utils/scope.js.
-function doctorPatientFilter(req) {
-  if (req.user?.role !== 'doctor') return null
-  const doctorId = req.user.userId
-  return {
-    OR: [
-      { appointments:  { some: { doctorId } } },
-      { consultations: { some: { doctorId } } },
-    ],
-  }
-}
-
-// True when this doctor is linked to the given patient. Used to gate single-patient reads.
-async function doctorOwnsPatient(doctorId, patientId) {
-  const match = await db.patient.findFirst({
-    where: {
-      id: patientId,
-      OR: [
-        { appointments:  { some: { doctorId } } },
-        { consultations: { some: { doctorId } } },
-      ],
-    },
-    select: { id: true },
-  })
-  return Boolean(match)
-}
 
 // A UHID is a plain 10-digit number. Nothing else: no prefix, no date, no
 // dashes — one format the front desk can read out over a phone and a patient

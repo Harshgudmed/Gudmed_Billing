@@ -111,7 +111,7 @@ const LEGACY_NAV = [
   { to: '/store-indent',          label: 'Store Indent' },
   { to: '/billing',               label: 'Billing' },
   { to: '/doctor-accountability', label: 'Doctor Accountability' },
-  { to: '/assets',                label: 'Asset Management' },
+  { to: '/assets',                label: 'Facility Management / IBMS' },
   { to: '/settings',              label: 'Settings' },
 ]
 

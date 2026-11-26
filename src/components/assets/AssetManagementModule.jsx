@@ -18,6 +18,7 @@ import {
 } from 'lucide-react'
 import AssetForm from './AssetForm'
 import AssetDetail from './AssetDetail'
+import { ASSET_CATEGORIES, STATUS_BADGE } from './assetConstants'
 
 const ASSET_ENDPOINT = '/assets'
 
@@ -31,13 +32,6 @@ const TILES = [
   { key: 'dueSoon', label: 'Maintenance Due Soon', tone: 'yellow', icon: Clock, value: (s) => s.dueSoon },
   { key: 'overdue', label: 'Maintenance Overdue', tone: 'red', icon: AlertCircle, value: (s) => s.overdue },
 ]
-
-const STATUS_BADGE = {
-  ACTIVE: 'bg-green-50 text-green-700 border-green-200',
-  UNDER_REPAIR: 'bg-orange-50 text-orange-700 border-orange-200',
-  RETIRED: 'bg-blue-50 text-blue-700 border-blue-200',
-  DISPOSED: 'bg-gray-100 text-gray-500 border-gray-200',
-}
 
 export default function AssetManagementModule() {
   const { user } = useAuth()
@@ -73,7 +67,7 @@ export default function AssetManagementModule() {
         <div>
           <h1 className="text-3xl font-bold flex items-center gap-2">
             <Boxes className="h-8 w-8 text-blue-600" />
-            Asset Management
+            Facility Management / IBMS
           </h1>
           <p className="text-gray-500">Equipment, furniture, IT and vehicles — register, warranty/AMC and maintenance</p>
         </div>
@@ -94,11 +88,7 @@ export default function AssetManagementModule() {
         onClear={() => { setSearch(''); setCategory('all'); setTile('all'); dateFilter.reset() }}>
         <FilterSelect value={category} onChange={setCategory} className="w-44" options={[
           { value: 'all', label: 'All Categories' },
-          { value: 'Medical Equipment', label: 'Medical Equipment' },
-          { value: 'Furniture', label: 'Furniture' },
-          { value: 'IT Equipment', label: 'IT Equipment' },
-          { value: 'Vehicle', label: 'Vehicle' },
-          { value: 'Other', label: 'Other' },
+          ...ASSET_CATEGORIES.map((c) => ({ value: c, label: c })),
         ]} />
         {dateFilter.control}
       </FilterBar>

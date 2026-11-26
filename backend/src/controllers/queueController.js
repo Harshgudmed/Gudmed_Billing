@@ -273,6 +273,11 @@ export async function addToQueue(req, res, next) {
     if (validatedData.assignedToId && !(await isOwned('user', validatedData.assignedToId, ORG_ID))) {
       return res.status(404).json({ success: false, error: 'Doctor not found' })
     }
+    // followUpDoctorId is a doctor id too — org-check it, as assignedToId above,
+    // so a queue row can't link to a foreign or non-existent doctor.
+    if (validatedData.followUpDoctorId && !(await isOwned('user', validatedData.followUpDoctorId, ORG_ID))) {
+      return res.status(404).json({ success: false, error: 'Doctor not found' })
+    }
     const patientInclude = { patient: { select: { ...PATIENT_NAME_SELECT, } } }
 
     // Derive the numeric sort key from the priority string up front so both the
@@ -349,6 +354,12 @@ export async function updateQueue(req, res, next) {
     const me = scopedDoctorId(req)
     if (me && validatedData.assignedToId && validatedData.assignedToId !== me) {
       return res.status(403).json({ success: false, error: 'Reception moves a patient to another doctor' })
+    }
+    // Org-check assignedToId for every caller (the doctor-self rule above only
+    // runs for doctors, so an admin/reception edit could otherwise set a
+    // foreign or non-existent doctor id).
+    if (validatedData.assignedToId && !(await isOwned('user', validatedData.assignedToId, ORG_ID))) {
+      return res.status(404).json({ success: false, error: 'Doctor not found' })
     }
     if (validatedData.roomId && !(await isOwned('room', validatedData.roomId, ORG_ID))) {
       return res.status(400).json({ success: false, error: 'Room not found' })
@@ -617,8 +628,16 @@ async function setPrescriptionUploaded(req, res, next, value) {
   try {
     const ORG_ID = getOrgId(req)
     const { id } = req.params
-    const existing = await db.queueManagement.findFirst({ where: { id, organizationId: ORG_ID }, select: { id: true } })
+    const existing = await db.queueManagement.findFirst({
+      where: { id, organizationId: ORG_ID },
+      select: { id: true, assignedToId: true, followUpDoctorId: true },
+    })
     if (!existing) return res.status(404).json({ success: false, error: 'Queue item not found' })
+    // A doctor may only flip the board signal for their OWN patient, as every
+    // other queue write enforces — otherwise Dr A could fire "patient ready" on
+    // the public board for Dr B's patient.
+    const refused = queueWriteProblem(req, existing)
+    if (refused) return res.status(403).json({ success: false, error: refused })
 
     const item = await db.queueManagement.update({ where: { id }, data: { prescriptionUploadedAt: value } })
     emitDisplayRefresh(ORG_ID) // push: "prescription ready / you are next" — the board's you-are-next trigger

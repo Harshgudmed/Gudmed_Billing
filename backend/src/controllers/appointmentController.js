@@ -1450,6 +1450,24 @@ export async function remove(req, res, next) {
       const appointment = await tx.appointment.findFirst({ where: deleteWhere, select: { id: true } })
       if (!appointment) return 0
 
+      // Refuse to hard-delete a visit that carries real history: a consultation,
+      // or an invoice beyond the removable draft+unpaid voucher (e.g. a paid
+      // one). Those must be cancelled, not deleted — otherwise the paid invoice
+      // and the clinical note are silently orphaned (both are SetNull FKs). This
+      // matches ambulance/dayCare, which refuse a billed row with a 409.
+      const [consult, realInvoice] = await Promise.all([
+        tx.consultation.findFirst({ where: { appointmentId: appointment.id }, select: { id: true } }),
+        tx.invoice.findFirst({
+          where: { organizationId, appointmentId: appointment.id, NOT: { status: 'draft', paymentStatus: 'unpaid' } },
+          select: { id: true },
+        }),
+      ])
+      if (consult || realInvoice) {
+        const e = new Error('This appointment has a consultation or a billed invoice — cancel it instead of deleting.')
+        e.blocked = true
+        throw e
+      }
+
       // create() links its auto-voucher invoice to the appointment with a real
       // FK (Invoice.appointmentId) — match on that. The old note-text match is
       // kept as a fallback for vouchers written before the column existed,
@@ -1483,6 +1501,7 @@ export async function remove(req, res, next) {
 
     res.json({ success: true, message: 'Appointment deleted' })
   } catch (err) {
+    if (err.blocked) return res.status(409).json({ success: false, error: err.message })
     next(err)
   }
 }

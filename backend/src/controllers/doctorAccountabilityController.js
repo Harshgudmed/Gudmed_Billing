@@ -8,6 +8,10 @@ import { roomIdsInTimetable } from '../lib/doctorTimetable.js'
 import { dayRange } from '../lib/dates.js'
 import { roleWorksIn } from '../lib/roleModules.js'
 
+// The only commission types stored. Module-level so both the 'config' and
+// 'commission' resources validate against the same list.
+const ALLOWED_COMMISSION_TYPES = ['percentage', 'fixed', 'fixed_per_consultation']
+
 // Who may do what here. This is doctors' pay.
 //  - The hospital's administrator sets rates and fees, records, edits, settles
 //    and removes commissions.
@@ -270,7 +274,6 @@ export async function handlePost(req, res, next) {
       // silently coerced junk (NaN, negatives, 150%, 1e308, unknown types) into stored
       // values — a percentage of 150 or -10 makes no sense and Infinity/NaN corrupts every
       // downstream commission calculation. Reject bad input up front instead.
-      const ALLOWED_COMMISSION_TYPES = ['percentage', 'fixed', 'fixed_per_consultation']
       if (commissionType !== undefined && !ALLOWED_COMMISSION_TYPES.includes(commissionType)) {
         return res.status(400).json({ success: false, error: `Invalid commissionType — must be one of: ${ALLOWED_COMMISSION_TYPES.join(', ')}` })
       }
@@ -329,12 +332,26 @@ export async function handlePost(req, res, next) {
       if (invoiceId && !(await isOwned('invoice', invoiceId, ORG_ID))) {
         return res.status(404).json({ success: false, error: 'Invoice not found' })
       }
+      // Validate type and rate before storing a payout row, exactly as the
+      // config resource does — `parseFloat(x) || 0` silently accepted a
+      // negative, a >100% percentage, or a bogus type into a real payout.
+      if (commissionType !== undefined && !ALLOWED_COMMISSION_TYPES.includes(commissionType)) {
+        return res.status(400).json({ success: false, error: `Invalid commissionType — must be one of: ${ALLOWED_COMMISSION_TYPES.join(', ')}` })
+      }
+      const rate = typeof commissionRate === 'string' ? Number(commissionRate.trim()) : Number(commissionRate)
+      const isPercentage = commissionType === undefined || commissionType === 'percentage'
+      const maxRate = isPercentage ? 100 : Number.MAX_SAFE_INTEGER
+      if (!Number.isFinite(rate) || rate < 0 || rate > maxRate) {
+        return res.status(400).json({
+          success: false,
+          error: isPercentage ? 'commissionRate must be a number between 0 and 100' : 'commissionRate must be a non-negative number',
+        })
+      }
       // The payout is worked out HERE, from the amount and the rate, through the
       // shared rule (lib/money.js). The dialog sends a commissionAmount it
       // calculated for display; taking that number would make a doctor's pay
       // whatever the browser posted — and it arrived unrounded, to ten decimals.
       const amount = round2(parseFloat(invoiceAmount) || 0)
-      const rate = parseFloat(commissionRate) || 0
       const commission = await db.doctorCommission.create({
         data: {
           organizationId: ORG_ID,
@@ -427,10 +444,22 @@ export async function handlePost(req, res, next) {
         }
       }
 
+      // `preferences` is one JSON blob holding the timetable AND anything else
+      // (room assignments, UI prefs). We overwrite the whole blob below, so if
+      // the stored value exists but can't be parsed we must NOT fall back to {}
+      // — that would silently erase every other setting the doctor had. Refuse
+      // the save instead and tell the user what to do.
       let prefs = {}
-      try {
-        if (doctor.preferences) prefs = JSON.parse(doctor.preferences)
-      } catch (e) {}
+      if (doctor.preferences) {
+        try {
+          prefs = JSON.parse(doctor.preferences)
+        } catch (e) {
+          return res.status(409).json({
+            success: false,
+            error: 'This doctor\'s saved settings could not be read and saving now would erase them. Please contact support.',
+          })
+        }
+      }
 
       prefs.timetable = timetable
 

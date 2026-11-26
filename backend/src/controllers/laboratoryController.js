@@ -12,6 +12,7 @@ import { PATIENT_SNAPSHOT_SELECT } from '../utils/patientSnapshot.js'
 import { auditIpd } from '../inpatient/audit.js'
 import { orderCancelCheck } from '../lib/invoiceFulfillment.js'
 import { resultFlag } from '../lib/labFlag.js'
+import { pgAdvisoryXactLock } from '../lib/advisoryLock.js'
 
 // What a result is judged against (lib/labFlag.js).
 const RANGE_FIELDS = { referenceMin: true, referenceMax: true, criticalLow: true, criticalHigh: true }
@@ -342,22 +343,37 @@ export const create = async (req, res, next) => {
         // the value at all, so the printout said "Lab Technologist".
         enteredById: await signerId(db, getOrgId(req), req),
       }
-      const existingResult = await db.labResult.findFirst({
-        where: { organizationId: getOrgId(req), orderId, testId },
-        select: { id: true, verifiedAt: true },
-      })
-      if (existingResult?.verifiedAt) {
-        return res.status(409).json({
-          success: false,
-          error: 'This test has already been verified. Amend the verified result instead of entering it again.',
-          code: 'RESULT_ALREADY_VERIFIED',
-        })
-      }
-      const data = existingResult
-        ? await db.labResult.update({ where: { id: existingResult.id }, data: fields })
-        : await db.labResult.create({
-            data: { organizationId: getOrgId(req), orderId, testId, ...fields },
+      // Serialize concurrent saves of the SAME test on the SAME order inside one
+      // transaction. The find-then-update/create above has no unique index to
+      // lean on (existing data isn't de-duplicated yet), so without the lock two
+      // saves in the same instant both findFirst→nothing and both create — the
+      // report then carries two values for one test. The advisory lock makes the
+      // second save wait until it can see the first row and update it instead.
+      const ORG = getOrgId(req)
+      let data
+      try {
+        data = await db.$transaction(async (tx) => {
+          await pgAdvisoryXactLock(tx, `labResult:${ORG}:${orderId}:${testId}`)
+          const existingResult = await tx.labResult.findFirst({
+            where: { organizationId: ORG, orderId, testId },
+            select: { id: true, verifiedAt: true },
           })
+          if (existingResult?.verifiedAt) {
+            throw Object.assign(
+              new Error('This test has already been verified. Amend the verified result instead of entering it again.'),
+              { code: 'RESULT_ALREADY_VERIFIED' },
+            )
+          }
+          return existingResult
+            ? tx.labResult.update({ where: { id: existingResult.id }, data: fields })
+            : tx.labResult.create({ data: { organizationId: ORG, orderId, testId, ...fields } })
+        })
+      } catch (e) {
+        if (e.code === 'RESULT_ALREADY_VERIFIED') {
+          return res.status(409).json({ success: false, error: e.message, code: e.code })
+        }
+        throw e
+      }
       return res.json({ success: true, data })
     }
 
