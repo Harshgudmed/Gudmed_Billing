@@ -84,7 +84,7 @@ export default function AssetManagementModule() {
       </div>
 
       <FilterBar search={search} onSearchChange={setSearch} placeholder="Search asset tag, name or serial number…"
-        active={!!search || category !== 'all' || tile !== 'all' || dateFilter.active}
+        active={Boolean(search) || category !== 'all' || tile !== 'all' || dateFilter.active}
         onClear={() => { setSearch(''); setCategory('all'); setTile('all'); dateFilter.reset() }}>
         <FilterSelect value={category} onChange={setCategory} className="w-44" options={[
           { value: 'all', label: 'All Categories' },

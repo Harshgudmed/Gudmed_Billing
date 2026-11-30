@@ -27,7 +27,6 @@ const ASSET_DOC_TYPES = [
   { value: 'invoice', label: 'Purchase Invoice' },
   { value: 'other', label: 'Other' },
 ]
-const DOC_TYPE_LABEL = Object.fromEntries(ASSET_DOC_TYPES.map((t) => [t.value, t.label]))
 
 function InfoRow({ label, value }) {
   return (
@@ -95,8 +94,7 @@ export default function AssetDetail({ id, open, onOpenChange, onChanged, canMana
   // the asset. The chosen docType is held in a ref until the file comes back.
   const assetDocInputRef = useRef(null)
   const pendingDocType = useRef('compliance')
-  const [assetDocType, setAssetDocType] = useState('compliance')
-  const [uploadingAssetDoc, setUploadingAssetDoc] = useState(false)
+  const [uploadingAssetDocType, setUploadingAssetDocType] = useState(null)
 
   const pickAssetDoc = (docType) => {
     pendingDocType.current = docType
@@ -107,7 +105,7 @@ export default function AssetDetail({ id, open, onOpenChange, onChanged, canMana
     const file = e.target.files?.[0]
     e.target.value = ''
     if (!file) return
-    setUploadingAssetDoc(true)
+    setUploadingAssetDocType(pendingDocType.current)
     try {
       const fd = new FormData()
       fd.append('assetId', asset.id)
@@ -119,7 +117,7 @@ export default function AssetDetail({ id, open, onOpenChange, onChanged, canMana
     } catch (err) {
       showApiError(err, 'Could not attach the document')
     } finally {
-      setUploadingAssetDoc(false)
+      setUploadingAssetDocType(null)
     }
   }
 
@@ -165,7 +163,7 @@ export default function AssetDetail({ id, open, onOpenChange, onChanged, canMana
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-w-3xl max-h-[90vh] overflow-y-auto">
+      <DialogContent className="max-w-5xl max-h-[90vh] overflow-y-auto">
         {loading && !asset ? (
           <>
             <DialogHeader><DialogTitle>Loading asset…</DialogTitle></DialogHeader>
@@ -209,46 +207,44 @@ export default function AssetDetail({ id, open, onOpenChange, onChanged, canMana
                 warranty papers, invoices. Same upload mechanics as the
                 maintenance bills, attached to the asset itself. */}
             <div className="space-y-2">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="text-sm font-semibold text-gray-700 flex items-center gap-2">
-                  <FileText className="h-4 w-4" />Documents &amp; Certificates
-                </div>
-                {canManage && (
-                  <div className="flex items-center gap-2">
-                    <select value={assetDocType} onChange={(e) => setAssetDocType(e.target.value)}
-                      className="h-8 rounded-md border border-gray-300 bg-white px-2 text-sm">
-                      {ASSET_DOC_TYPES.map((t) => <option key={t.value} value={t.value}>{t.label}</option>)}
-                    </select>
-                    <Button size="sm" variant="outline" disabled={uploadingAssetDoc} onClick={() => pickAssetDoc(assetDocType)}>
-                      {uploadingAssetDoc ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" /> : <Paperclip className="h-4 w-4 mr-1.5" />}Upload
-                    </Button>
-                  </div>
-                )}
+              <div className="text-sm font-semibold text-gray-700 flex items-center gap-2">
+                <FileText className="h-4 w-4" />Documents &amp; Certificates
               </div>
               <input ref={assetDocInputRef} type="file" className="hidden"
                 accept="image/jpeg,image/png,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                 onChange={onAssetDocChosen} />
-              {(asset.documents || []).length === 0 ? (
-                <p className="text-sm text-gray-400">No documents uploaded yet.</p>
-              ) : (
-                <div className="border rounded-md divide-y">
-                  {asset.documents.map((d) => (
-                    <div key={d.id} className="flex items-center justify-between gap-2 px-3 py-2">
-                      <a href={fileHref(d)} target="_blank" rel="noreferrer" className="flex items-center gap-2 text-sm text-blue-600 hover:underline min-w-0">
-                        <FileText className="h-4 w-4 shrink-0" /><span className="truncate">{d.fileName}</span>
-                      </a>
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Badge variant="outline" className="text-[11px]">{DOC_TYPE_LABEL[d.docType] || d.docType || 'Document'}</Badge>
-                        {canManage && (
-                          <button type="button" onClick={() => removeAssetDoc(d.id)} title="Remove" className="text-gray-400 hover:text-red-600">
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
-                      </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                {ASSET_DOC_TYPES.map((t) => {
+                  const uploaded = (asset.documents || []).filter((d) => d.docType === t.value)
+                  return (
+                    <div key={t.value} className="border rounded-md p-3 flex flex-col gap-2 items-center text-center">
+                      <FileText className="h-8 w-8 text-gray-400" />
+                      <span className="text-sm font-medium text-blue-700">{t.label}</span>
+                      {uploaded.map((d) => (
+                        <div key={d.id} className="w-full flex items-center justify-between gap-1 text-xs border rounded px-2 py-1 bg-gray-50">
+                          <a href={fileHref(d)} target="_blank" rel="noreferrer" className="text-blue-600 hover:underline truncate flex items-center gap-1 min-w-0">
+                            <FileText className="h-3 w-3 shrink-0" /><span className="truncate">{d.fileName}</span>
+                          </a>
+                          {canManage && (
+                            <button type="button" onClick={() => removeAssetDoc(d.id)} title="Remove" className="text-gray-400 hover:text-red-600 shrink-0">
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      ))}
+                      {canManage && (
+                        <Button size="sm" variant="outline" className="w-full mt-auto" disabled={uploadingAssetDocType === t.value}
+                          onClick={() => pickAssetDoc(t.value)}>
+                          {uploadingAssetDocType === t.value
+                            ? <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />
+                            : <Paperclip className="h-4 w-4 mr-1.5" />}
+                          Upload
+                        </Button>
+                      )}
                     </div>
-                  ))}
-                </div>
-              )}
+                  )
+                })}
+              </div>
             </div>
 
             <div className="space-y-2">
