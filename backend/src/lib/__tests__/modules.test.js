@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
-import { MODULE_TOGGLE, moduleWorks, turnedOnBeyondPlan, parseModuleMap } from '../modules.js'
+import { MODULE_TOGGLE, OFF_UNTIL_ENABLED, moduleWorks, turnedOnBeyondPlan, parseModuleMap } from '../modules.js'
 import { ROLE_MODULES } from '../roleModules.js'
 
 const webFile = fileURLToPath(new URL('../../../../src/lib/roleConfig.js', import.meta.url))
@@ -20,6 +20,17 @@ test('the server and the web app give every module the same toggle', { skip: !ex
   }
   assert.ok(Object.keys(web).length > 15, 'read the web app\'s modules')
   assert.deepEqual(MODULE_TOGGLE, web)
+})
+
+// A new module reads "no key" as OFF only if BOTH sides agree it is still being
+// rolled out — otherwise the screen hides it while the API answers everyone (or
+// the reverse). The two OFF_UNTIL_ENABLED sets must stay identical.
+test('the server and the web app default the same modules OFF until enabled', { skip: !existsSync(webFile) && 'web app not alongside' }, () => {
+  const text = readFileSync(webFile, 'utf8')
+  const m = text.match(/OFF_UNTIL_ENABLED\s*=\s*new Set\(\[([^\]]*)\]\)/)
+  assert.ok(m, 'read the web app\'s OFF_UNTIL_ENABLED set')
+  const web = [...m[1].matchAll(/'(\w+)'/g)].map((x) => x[1]).sort()
+  assert.deepEqual([...OFF_UNTIL_ENABLED].sort(), web)
 })
 
 test('every module a role works in has a toggle here', () => {

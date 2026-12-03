@@ -31,12 +31,13 @@ export const MODULE_TOGGLE = {
   pharmacy: 'pharmacy',
   billing: null,
   doctorAccountability: 'doctorAccountability',
+  assetManagement: 'assetManagement',
   settings: null,
 }
 
 // A module still being built reads "no key" as OFF, so it does not appear in
 // every hospital the day it ships (same list as the screen's).
-const OFF_UNTIL_ENABLED = new Set(['purchase'])
+export const OFF_UNTIL_ENABLED = new Set(['purchase', 'assetManagement'])
 
 /** A stored switches column (JSON text, or already an object) as a plain map; unreadable reads as empty. */
 export function parseModuleMap(stored) {
