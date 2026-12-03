@@ -537,6 +537,17 @@ model Patient {
   isVip    Boolean @default(false)
   notes    String?
 
+  // DPDP consent — the patient's permission to collect & process their personal
+  // and health data under the DPDP Act, 2023, recorded when a staff member ticks
+  // the consent box on the documents panel. Name/role are a snapshot of who
+  // obtained it, kept even if that user account is later renamed or removed, so
+  // the legal record of who took consent never goes stale. All four are cleared
+  // together when consent is withdrawn.
+  dpdpConsentAt     DateTime?
+  dpdpConsentById   String?
+  dpdpConsentByName String?
+  dpdpConsentByRole String?
+
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   createdById String?

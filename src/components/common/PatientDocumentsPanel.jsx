@@ -139,6 +139,38 @@ export default function PatientDocumentsPanel({ patientId, consultationId, admis
   // re-read on either so the checklist ticks off without a manual refresh.
   useLiveData(['patients', 'patient-portal'], load)
 
+  // DPDP consent for this patient — recording the patient's permission to
+  // collect/process their data (and who took it) is a legal requirement under
+  // the DPDP Act, 2023. A failed load leaves it null: the box still renders as
+  // "not recorded" and stays usable, never blocking the documents panel.
+  const [consent, setConsent] = useState(null)
+  const [consentSaving, setConsentSaving] = useState(false)
+  const roleLabel = (r) => (r ? r.charAt(0).toUpperCase() + r.slice(1) : '')
+
+  const loadConsent = useCallback(async () => {
+    if (!patientId) return
+    try {
+      const res = await client.get(`/patients/${patientId}/consent`)
+      setConsent(res.data ?? null)
+    } catch {
+      setConsent(null)
+    }
+  }, [patientId])
+  useEffect(() => { loadConsent() }, [loadConsent])
+
+  const toggleConsent = async (given) => {
+    setConsentSaving(true)
+    try {
+      const res = await client.patch(`/patients/${patientId}/consent`, { given })
+      setConsent(res.data)
+      toast.success(given ? 'Consent recorded' : 'Consent withdrawn')
+    } catch (err) {
+      showApiError(err, 'Could not update consent')
+    } finally {
+      setConsentSaving(false)
+    }
+  }
+
   // Clicking a type card opens the shared file picker for that type.
   const pickFiles = (docType) => {
     pendingType.current = docType
@@ -323,8 +355,43 @@ export default function PatientDocumentsPanel({ patientId, consultationId, admis
 
   const stats = checklistStats(types, documents)
 
+  const consentGiven = !!consent?.dpdpConsentAt
+
   return (
     <div className="space-y-4">
+      {/* DPDP consent — the patient's permission to collect & process their data.
+          Shown first, at the point of data collection; recording who took it and
+          when is a legal requirement under the DPDP Act, 2023. Staff who manage
+          documents can tick/untick it; everyone else (e.g. an admin reviewing)
+          sees it read-only, including who obtained it. */}
+      <div className={`rounded-lg border p-3 ${consentGiven ? 'border-green-200 bg-green-50' : 'border-amber-200 bg-amber-50'}`}>
+        <label className={`flex items-start gap-3 ${canManage ? 'cursor-pointer' : 'cursor-default'}`}>
+          <input
+            type="checkbox"
+            className="mt-0.5 h-4 w-4 shrink-0"
+            checked={consentGiven}
+            disabled={!canManage || consentSaving}
+            onChange={(e) => toggleConsent(e.target.checked)}
+          />
+          <span className="text-sm leading-snug">
+            <span className="font-semibold text-gray-900">Data Protection Consent (DPDP Act, 2023)</span>
+            <span className="block text-gray-600">
+              The patient has been informed and consents to GudMed collecting and processing their
+              personal and health data for treatment, billing and insurance purposes.
+            </span>
+            {consentGiven ? (
+              <span className="mt-1 block text-xs font-medium text-green-700">
+                ✓ Consent taken by {consent.dpdpConsentByName || '—'}
+                {consent.dpdpConsentByRole ? ` (${roleLabel(consent.dpdpConsentByRole)})` : ''} on {formatDateTime(consent.dpdpConsentAt)}
+              </span>
+            ) : (
+              <span className="mt-1 block text-xs text-amber-700">Consent not yet recorded.</span>
+            )}
+            {consentSaving && <span className="mt-1 block text-xs text-gray-500">Saving…</span>}
+          </span>
+        </label>
+      </div>
+
       {/* Live counters — recomputed from `documents` on every render, so they
           tick up the moment an upload/verify/reject comes in (useLiveData
           above re-reads documents automatically). */}

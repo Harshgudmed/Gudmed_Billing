@@ -688,3 +688,82 @@ export async function verifyDocument(req, res, next) {
     next(err)
   }
 }
+
+// The four DPDP-consent fields on a patient, returned to the documents panel so
+// it can show the checkbox already ticked (and who took it) — the same shape
+// setConsent returns, so the panel can reuse the response after a toggle.
+const CONSENT_SELECT = {
+  dpdpConsentAt: true,
+  dpdpConsentById: true,
+  dpdpConsentByName: true,
+  dpdpConsentByRole: true,
+}
+
+// Read the patient's current DPDP consent (for the documents panel to render).
+export async function getConsent(req, res, next) {
+  try {
+    const organizationId = getOrgId(req)
+    const { id } = req.params
+    // A doctor only sees their own patients, as everywhere else.
+    if (doctorPatientFilter(req) && !(await doctorOwnsPatient(req.user.userId, id))) {
+      return res.status(404).json({ success: false, error: 'Patient not found' })
+    }
+    const patient = await db.patient.findFirst({
+      where: { id, organizationId },
+      select: CONSENT_SELECT,
+    })
+    if (!patient) {
+      return res.status(404).json({ success: false, error: 'Patient not found' })
+    }
+    res.json({ success: true, data: patient })
+  } catch (err) {
+    next(err)
+  }
+}
+
+// Record, or withdraw, the patient's consent to collect and process their data
+// under the DPDP Act. Who took it is snapshotted (name + role) so the legal
+// record survives that staff account later changing; withdrawing clears all
+// four fields together.
+export async function setConsent(req, res, next) {
+  try {
+    const organizationId = getOrgId(req)
+    const { id } = req.params
+    const { given } = req.body
+
+    if (!DOCUMENT_REVIEWERS.has(req.user?.role)) {
+      return res.status(403).json({ success: false, error: 'Only clinical or front-desk staff can record patient consent' })
+    }
+    if (typeof given !== 'boolean') {
+      return res.status(400).json({ success: false, error: 'given must be true (consent taken) or false (withdrawn)' })
+    }
+    // A doctor records consent only for their own patients.
+    if (doctorPatientFilter(req) && !(await doctorOwnsPatient(req.user.userId, id))) {
+      return res.status(404).json({ success: false, error: 'Patient not found' })
+    }
+
+    // Confirm the patient is in this hospital before writing (the id comes from
+    // the URL — never trust it to be in-tenant).
+    const patient = await db.patient.findFirst({ where: { id, organizationId }, select: { id: true } })
+    if (!patient) {
+      return res.status(404).json({ success: false, error: 'Patient not found' })
+    }
+
+    const updated = await db.patient.update({
+      where: { id },
+      data: given
+        ? {
+            dpdpConsentAt: new Date(),
+            dpdpConsentById: req.user.userId,
+            dpdpConsentByName: req.user.fullName || null,
+            dpdpConsentByRole: req.user.role || null,
+          }
+        : { dpdpConsentAt: null, dpdpConsentById: null, dpdpConsentByName: null, dpdpConsentByRole: null },
+      select: CONSENT_SELECT,
+    })
+
+    res.json({ success: true, data: updated })
+  } catch (err) {
+    next(err)
+  }
+}
